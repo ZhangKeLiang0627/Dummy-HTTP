@@ -1,0 +1,684 @@
+import collections
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+kHomeDir = os.path.dirname(os.path.abspath(__file__))
+if os.name == 'nt':
+    kCliPath = os.path.join(kHomeDir, 'win')
+else:
+    kCliPath = '/mnt/share/MyWorkSpace/tmp/Dummy V2任同学整理/1.Dummy V2任同学整理/3.Software/CLI-Tool'
+if kCliPath not in sys.path:
+    sys.path.insert(0, kCliPath)
+
+import fibre
+
+kPort = 8770
+kBindHost = '127.0.0.1' if os.name == 'nt' else '0.0.0.0'
+kComHwidFragment = 'VID:PID=1209:0D32'
+kPollSeconds = 0.05
+kAngleSettleSeconds = 0.02
+kConnectTimeoutSeconds = 18.0
+kReconnectDelaySeconds = 3.0
+kDefaultJointSpeedDeg = 10.0
+kJointHomeSpeedDeg = 10.0
+kJ4GuardGapDeg = 15.0
+kJ4MoveEpsilonDeg = 0.5
+kHomeOpenMarginDeg = 10.0
+kJointSettleToleranceDeg = 2.0
+kHomeWaitSlackRatio = 1.8
+kHomeWaitSeconds = 6.0
+kMinMotorSpeed = 0.03
+kMaxMotorSpeed = 6.0
+kManualMotionDeg = 1.00
+kEnableQuietSeconds = 2.5
+kOverToleranceDeg = 0.50
+kParamsFile = os.path.join(kHomeDir, 'panel_params.json')
+kJointsFile = os.path.join(kHomeDir, 'panel_joints.json')
+
+kForbiddenMethods = {
+    'do_calibration': '编码器校准，会重写编码器线性化表，标定失败电机直接失控',
+    'calibrate_home_offset': '整臂零点标定流程：降到 0.5A、走位、写零点、然后 reboot，会覆盖已标好的原点',
+    'erase_configs': '恢复出厂默认，一次清空电流限幅 / PID / 零点等全部配置',
+    'reboot': '重启关节板，会重载 EEPROM 配置并让关节瞬间失能，机械臂会掉下来',
+    'set_node_id': '改 CAN 节点号，改错之后主控再也找不到这个电机',
+    'set_current': '直接给力矩电流，绕过位置环，容易撞坏机构',
+    'set_velocity': '速度模式没有位置闭环，不做限位保护',
+}
+
+kJointStatic = {
+    1: dict(inverse=False, reduction=50),
+    2: dict(inverse=False, reduction=50),
+    3: dict(inverse=False, reduction=50),
+    4: dict(inverse=False, reduction=50),
+    5: dict(inverse=False, reduction=50),
+    6: dict(inverse=True, reduction=5),
+}
+
+kJointDefaults = {
+    1: dict(lo=-170.0, hi=170.0, rest=0.0),
+    2: dict(lo=-75.0, hi=90.0, rest=-75.0),
+    3: dict(lo=0.0, hi=180.0, rest=180.0),
+    4: dict(lo=-180.0, hi=180.0, rest=0.0),
+    5: dict(lo=-120.0, hi=100.0, rest=0.0),
+    6: dict(lo=-720.0, hi=720.0, rest=0.0),
+}
+
+kParamSpec = {
+    'current_limit': dict(kind='float', unit='A', default=1.0, min=0.1, max=2.0),
+    'velocity_limit': dict(kind='float', unit='rev/s', default=30.0, min=1.0, max=60.0),
+    'acceleration': dict(kind='float', unit='rev/s2', default=100.0, min=1.0, max=2000.0),
+    'dce_kp': dict(kind='int', unit='', default=200, min=0, max=2000),
+    'dce_kv': dict(kind='int', unit='', default=80, min=0, max=2000),
+    'dce_ki': dict(kind='int', unit='', default=300, min=0, max=2000),
+    'dce_kd': dict(kind='int', unit='', default=250, min=0, max=2000),
+    'enable_on_boot': dict(kind='bool', unit='', default=False),
+    'enable_stall_protect': dict(kind='bool', unit='', default=False),
+}
+
+
+def defaultJointState():
+    return {n: dict(offset=0.0) for n in kJointDefaults}
+
+
+def loadJointState():
+    state = defaultJointState()
+    try:
+        with open(kJointsFile, 'r', encoding='utf-8') as handle:
+            stored = json.load(handle)
+    except Exception:
+        return state
+    for key, entry in stored.items():
+        try:
+            n = int(key)
+        except ValueError:
+            continue
+        if n not in state or not isinstance(entry, dict):
+            continue
+        if 'offset' in entry:
+            state[n]['offset'] = float(entry['offset'])
+    return state
+
+
+def saveJointState(state):
+    try:
+        with open(kJointsFile, 'w', encoding='utf-8') as handle:
+            json.dump({str(n): entry for n, entry in state.items()}, handle, indent=2)
+    except Exception:
+        pass
+
+
+def defaultParams():
+    return {name: spec['default'] for name, spec in kParamSpec.items()}
+
+
+def loadParams():
+    try:
+        with open(kParamsFile, 'r', encoding='utf-8') as handle:
+            stored = json.load(handle)
+    except Exception:
+        stored = {}
+    merged = defaultParams()
+    for name, value in stored.items():
+        if name in kParamSpec:
+            merged[name] = value
+    return merged
+
+
+def saveParams(params):
+    try:
+        with open(kParamsFile, 'w', encoding='utf-8') as handle:
+            json.dump(params, handle, indent=2)
+    except Exception:
+        pass
+
+
+class ForbiddenOperation(Exception):
+    pass
+
+
+def forbid(name):
+    reason = kForbiddenMethods.get(name, '不在面板允许的方法白名单里')
+    raise ForbiddenOperation('%s：%s。面板端不提供这条路径，需要你本人在 CLI 或固件里操作。' % (name, reason))
+
+
+def findRobotComPort():
+    import serial.tools.list_ports
+    for entry in serial.tools.list_ports.comports():
+        if kComHwidFragment in (entry.hwid or '').upper():
+            return entry.device
+    return None
+
+
+def resolveDevicePath():
+    if os.name != 'nt':
+        return 'usb'
+    port = findRobotComPort()
+    if port is None:
+        raise RuntimeError('未找到 REF 的 CDC 串口（VID:PID=1209:0D32），设备可能没插或已掉线')
+    return 'serial:' + port
+
+
+class RobotSession:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.device = None
+        self.status = 'idle'
+        self.errorMessage = ''
+        self.serialNumber = ''
+        self.anglesRaw = {n: 0.0 for n in kJointStatic}
+        self.rawSeen = {n: False for n in kJointStatic}
+        self.jointState = loadJointState()
+        self.params = loadParams()
+        self.enabled = {n: True for n in kJointStatic}
+        self.enableStamp = {n: 0.0 for n in kJointStatic}
+        self.enableRef = {n: 0.0 for n in kJointStatic}
+        self.logLines = collections.deque(maxlen=300)
+        self.blockedLines = collections.deque(maxlen=50)
+
+    def log(self, text):
+        self.logLines.append('%s  %s' % (time.strftime('%H:%M:%S'), text))
+
+    def logBlocked(self, text):
+        line = '%s  BLOCKED  %s' % (time.strftime('%H:%M:%S'), text)
+        self.logLines.append(line)
+        self.blockedLines.append(line)
+
+    def jointOf(self, n):
+        return getattr(self.device.robot, 'joint_%d' % n)
+
+    def limitsOf(self, n):
+        base = kJointDefaults[n]
+        return base['lo'], base['hi']
+
+    def degOf(self, n, raw):
+        return raw + self.jointState[n]['offset']
+
+    def revolutionsOf(self, n, deg):
+        static = kJointStatic[n]
+        rawDeg = deg - self.jointState[n]['offset']
+        signedDeg = -rawDeg if static['inverse'] else rawDeg
+        return signedDeg / 360.0 * static['reduction']
+
+    def connectBlocking(self):
+        with self.lock:
+            if self.status == 'connected' and self.device is not None:
+                return
+            self.status = 'connecting'
+            self.errorMessage = ''
+        self.log('connecting usb ...')
+        logger = fibre.Logger(verbose=False)
+        try:
+            devicePath = resolveDevicePath()
+            self.log('device path: %s' % devicePath)
+            dev = fibre.find_any(path=devicePath, timeout=kConnectTimeoutSeconds, logger=logger)
+        except Exception as exc:
+            with self.lock:
+                self.status = 'error'
+                self.errorMessage = '%s: %s' % (type(exc).__name__, exc)
+            self.log('connect failed: %s' % self.errorMessage)
+            return
+        if dev is None:
+            with self.lock:
+                self.status = 'error'
+                self.errorMessage = 'no device found'
+            self.log('connect failed: no device found')
+            return
+        with self.lock:
+            self.device = dev
+            self.serialNumber = str(getattr(dev, 'serial_number', ''))
+            self.status = 'connected'
+            self.errorMessage = ''
+        self.log('connected %s' % self.serialNumber)
+        self.log('连接不写任何配置；温度需手动开启监测；零点写入需逐关节手动确认')
+        self.refreshAngles()
+
+    def dropConnection(self, reason):
+        with self.lock:
+            if self.status != 'connected':
+                return
+            self.status = 'error'
+            self.errorMessage = reason
+            self.device = None
+        self.log('disconnected: %s' % reason)
+
+    def refreshAngles(self):
+        with self.lock:
+            if self.device is None:
+                return
+            self.device.robot.joint_all.update_angle()
+            time.sleep(kAngleSettleSeconds)
+            now = time.time()
+            for n in kJointStatic:
+                value = float(self.jointOf(n).angle)
+                if not self.enabled[n]:
+                    if now - self.enableStamp[n] < kEnableQuietSeconds:
+                        self.enableRef[n] = value
+                    elif abs(value - self.enableRef[n]) > kManualMotionDeg:
+                        self.enabled[n] = True
+                        self.log('J%d 失能状态下角度变化 %.2f deg，判定为手动摆位，失能标记自动清除'
+                                 % (n, value - self.enableRef[n]))
+                self.anglesRaw[n] = value
+                self.rawSeen[n] = True
+
+    def serviceLoop(self):
+        while True:
+            if self.status in ('idle', 'error'):
+                time.sleep(kReconnectDelaySeconds)
+                try:
+                    self.connectBlocking()
+                except Exception:
+                    pass
+                continue
+            if self.status == 'connecting':
+                time.sleep(0.5)
+                continue
+            try:
+                self.refreshAngles()
+            except Exception as exc:
+                self.dropConnection('%s: %s' % (type(exc).__name__, exc))
+                continue
+            time.sleep(kPollSeconds)
+
+    def snapshot(self):
+        with self.lock:
+            status = self.status
+            errorMessage = self.errorMessage
+            serial = self.serialNumber
+            anglesRaw = dict(self.anglesRaw)
+            rawSeen = dict(self.rawSeen)
+            params = dict(self.params)
+            enabled = dict(self.enabled)
+            logLines = list(self.logLines)[-100:]
+            blockedCount = len(self.blockedLines)
+            jointState = {n: dict(entry) for n, entry in self.jointState.items()}
+        joints = []
+        for n in sorted(kJointStatic):
+            static = kJointStatic[n]
+            state = jointState[n]
+            lo, hi = self.limitsOf(n)
+            homeDeg = kJointDefaults[n]['rest']
+            deg = (anglesRaw[n] + state['offset']) if rawSeen[n] else None
+            over = 0.0
+            if deg is not None:
+                if deg < lo - kOverToleranceDeg:
+                    over = deg - lo
+                elif deg > hi + kOverToleranceDeg:
+                    over = deg - hi
+            joints.append(dict(
+                n=n, deg=deg, raw=anglesRaw[n], lo=lo, hi=hi,
+                homeDeg=homeDeg, over=over,
+                inverse=static['inverse'], reduction=static['reduction'],
+                offset=state['offset'], enabled=bool(enabled.get(n, True)),
+            ))
+        forbidden = [dict(name=name, reason=reason) for name, reason in kForbiddenMethods.items()]
+        j3 = next(entry for entry in joints if entry['n'] == 3)
+        j3Gap = self.j3GapDeg(j3['deg']) if j3['deg'] is not None else None
+        return dict(status=status, errorMessage=errorMessage, serial=serial, joints=joints,
+                    params=params, paramSpec=kParamSpec, log=logLines, forbidden=forbidden,
+                    blockedCount=blockedCount,
+                    j3Gap=j3Gap, j4Clear=(j3Gap is not None and j3Gap >= kJ4GuardGapDeg),
+                    j4GuardGap=kJ4GuardGapDeg,
+                    j3GuardLimit=kJointDefaults[3]['rest'] - kJ4GuardGapDeg,
+                    j4OpenDeg=kJointDefaults[3]['rest'] - kJ4GuardGapDeg - kHomeOpenMarginDeg,
+                    serverTime=time.strftime('%H:%M:%S'))
+
+    def j3GapDeg(self, j3Deg):
+        return kJointDefaults[3]['rest'] - j3Deg
+
+    def guardJ4Clearance(self, j3After):
+        gap = self.j3GapDeg(j3After)
+        if gap < kJ4GuardGapDeg:
+            raise RuntimeError(
+                'J4 此刻不能转：J3 只离开原点 %.1f°，上臂和下臂还贴在一起，'
+                'J4 转动 ±10° 就会撞到下面的臂。'
+                '先把 J3 打开到 %.0f° 以下（至少离原点 %.0f°）再转 J4。'
+                % (gap, kJointDefaults[3]['rest'] - kJ4GuardGapDeg, kJ4GuardGapDeg))
+
+    def moveJoints(self, targets, relative):
+        results = []
+        with self.lock:
+            if self.status != 'connected':
+                raise RuntimeError('device not connected')
+            plan = []
+            for item in targets:
+                n = int(item['joint'])
+                if n not in kJointStatic:
+                    raise RuntimeError('joint %s not found' % n)
+                if relative:
+                    target = self.degOf(n, self.anglesRaw[n]) + float(item['delta'])
+                else:
+                    target = float(item['deg'])
+                lo, hi = self.limitsOf(n)
+                if target < lo - 1e-6 or target > hi + 1e-6:
+                    raise RuntimeError('J%d 目标 %.2f 超限 [%.1f, %.1f]' % (n, target, lo, hi))
+                plan.append((n, target, float(item.get('speedDeg', kDefaultJointSpeedDeg))))
+            if any(n == 4 and abs(target - self.degOf(4, self.anglesRaw[4])) > kJ4MoveEpsilonDeg
+                   for n, target, _ in plan):
+                j3After = next((target for n, target, _ in plan if n == 3),
+                               self.degOf(3, self.anglesRaw[3]))
+                self.guardJ4Clearance(j3After)
+            j3Target = next((target for n, target, _ in plan if n == 3), None)
+            if j3Target is not None and self.j3GapDeg(j3Target) < kJ4GuardGapDeg:
+                j4Deg = self.degOf(4, self.anglesRaw[4])
+                if abs(j4Deg - kJointDefaults[4]['rest']) > kJ4MoveEpsilonDeg:
+                    raise RuntimeError(
+                        'J3 不能收到 %.2f deg：J4 现在 %.2f deg 不在原点，J3 收回去会直接压到它。'
+                        '先把 J4 转回 %.0f deg，或者直接点「全部回原点」让面板按 让开 J3 -> J4 回零 -> 收 J3 的顺序走。'
+                        % (j3Target, j4Deg, kJointDefaults[4]['rest']))
+            for n, target, speedDeg in plan:
+                motorSpeed = max(kMinMotorSpeed,
+                                 min(kMaxMotorSpeed, speedDeg / 360.0 * kJointStatic[n]['reduction']))
+                self.jointOf(n).set_position_with_time(self.revolutionsOf(n, target), motorSpeed)
+                results.append('J%d -> %.2f deg (%.3f rev, %.2f rev/s)'
+                               % (n, target, self.revolutionsOf(n, target), motorSpeed))
+        for line in results:
+            self.log(line)
+        time.sleep(0.15)
+        self.refreshAngles()
+        return results
+
+    def driveJointTo(self, n, target):
+        motorSpeed = max(kMinMotorSpeed,
+                         min(kMaxMotorSpeed, kJointHomeSpeedDeg / 360.0 * kJointStatic[n]['reduction']))
+        self.jointOf(n).set_position_with_time(self.revolutionsOf(n, target), motorSpeed)
+        return 'J%d %.2f -> %.2f deg' % (n, self.degOf(n, self.anglesRaw[n]), target)
+
+    def restTargetOf(self, n):
+        lo, hi = self.limitsOf(n)
+        return max(lo, min(hi, kJointDefaults[n]['rest']))
+
+    def waitJointDeg(self, n, target, speedDeg):
+        timeout = (abs(self.degOf(n, self.anglesRaw[n]) - target) / max(speedDeg, 1.0)
+                   * kHomeWaitSlackRatio + kHomeWaitSeconds)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            self.refreshAngles()
+            if abs(self.degOf(n, self.anglesRaw[n]) - target) <= kJointSettleToleranceDeg:
+                return True
+        return False
+
+    def homeAllJoints(self):
+        with self.lock:
+            if self.status != 'connected':
+                raise RuntimeError('device not connected')
+            missing = [n for n in sorted(kJointStatic) if not self.rawSeen.get(n)]
+            if missing:
+                raise RuntimeError('还没读到 %s 的角度，先等一轮刷新'
+                                   % ', '.join('J%d' % n for n in missing))
+            skipped = [n for n in sorted(kJointStatic) if not self.enabled.get(n, True)]
+            j3Moving = 3 not in skipped
+            j4Moving = 4 not in skipped
+            j4Deg = self.degOf(4, self.anglesRaw[4])
+            j4OffRest = abs(j4Deg - kJointDefaults[4]['rest']) > kJ4MoveEpsilonDeg
+            if j4OffRest and not j4Moving and j3Moving:
+                raise RuntimeError(
+                    'J4 停在 %.2f deg（不在原点）且已失能：J3 一收回去就撞在它上面。'
+                    '先给 J4 使能再点「全部回原点」，或者手动把 J4 摆回 %.0f deg。'
+                    % (j4Deg, kJointDefaults[4]['rest']))
+            j4Staged = j4OffRest and j4Moving and j3Moving
+            moved = []
+            for n in sorted(kJointStatic):
+                if n in (3, 4) or n in skipped:
+                    continue
+                moved.append(self.driveJointTo(n, self.restTargetOf(n)))
+            if j4Staged:
+                j3Deg = self.degOf(3, self.anglesRaw[3])
+                if self.j3GapDeg(j3Deg) < kJ4GuardGapDeg:
+                    openDeg = kJointDefaults[3]['rest'] - kJ4GuardGapDeg - kHomeOpenMarginDeg
+                    moved.append(self.driveJointTo(3, openDeg))
+                    self.log('回原点 1/3 · J3 先让开：%.2f -> %.2f deg（离原点 %.0f deg），'
+                             '给 J4 腾出转动空间' % (j3Deg, openDeg, kJ4GuardGapDeg + kHomeOpenMarginDeg))
+                    if not self.waitJointDeg(3, openDeg, kJointHomeSpeedDeg):
+                        raise RuntimeError('J3 没开到 %.2f deg（现在 %.2f deg），已停住不再动，'
+                                           'J4 也没有转，不会干涉。再点一次或手动把 J3 打开。'
+                                           % (openDeg, self.degOf(3, self.anglesRaw[3])))
+                moved.append(self.driveJointTo(4, self.restTargetOf(4)))
+                self.log('回原点 2/3 · J4 回原点：%.2f -> %.2f deg（J3 保持张开）'
+                         % (j4Deg, self.restTargetOf(4)))
+                if not self.waitJointDeg(4, self.restTargetOf(4), kJointHomeSpeedDeg):
+                    raise RuntimeError('J4 停在 %.2f deg 没回到原点，J3 就停在 %.2f deg 不收回去，'
+                                       '避免压到 J4。手动帮 J4 一把（或调大它的电流限幅）后再点一次「全部回原点」。'
+                                       % (self.degOf(4, self.anglesRaw[4]), self.degOf(3, self.anglesRaw[3])))
+                moved.append(self.driveJointTo(3, self.restTargetOf(3)))
+                self.log('回原点 3/3 · J4 已到原点，J3 收回 %.2f deg' % self.restTargetOf(3))
+                if not self.waitJointDeg(3, self.restTargetOf(3), kJointHomeSpeedDeg):
+                    self.log('注意：J3 停在 %.2f deg，没收到 %.2f deg（多半是重力矩不够），'
+                             '再点一次回原点或手动帮它一把'
+                             % (self.degOf(3, self.anglesRaw[3]), self.restTargetOf(3)))
+            else:
+                for n in (3, 4):
+                    if n in skipped:
+                        continue
+                    moved.append(self.driveJointTo(n, self.restTargetOf(n)))
+        self.log('全部回原点（%d 个关节，%.0f deg/s）: %s'
+                 % (len(moved), kJointHomeSpeedDeg, '; '.join(moved)))
+        if skipped:
+            self.log('回原点跳过已失能关节: %s' % ', '.join('J%d' % n for n in skipped))
+        return dict(moved=moved, skipped=skipped)
+
+    def homeJoints(self, joints):
+        results = []
+        with self.lock:
+            if self.status != 'connected':
+                raise RuntimeError('device not connected')
+            plan = []
+            for n in joints:
+                if n not in kJointStatic:
+                    raise RuntimeError('joint %s not found' % n)
+                plan.append((n, self.anglesRaw[n]))
+            for n, _ in plan:
+                self.jointOf(n).apply_home_offset()
+            time.sleep(0.25)
+            self.refreshAngles()
+            for n, rawBefore in plan:
+                rawAfter = self.anglesRaw[n]
+                shift = (rawBefore - rawAfter + 180.0) % 360.0 - 180.0
+                rest = kJointDefaults[n]['rest']
+                self.jointState[n]['offset'] = rest - rawAfter
+                lo, hi = self.limitsOf(n)
+                results.append('J%d 写零点：当前姿态记为基准 %.2f deg（固件读数 %.2f -> %.2f，编码器零点平移 %.2f），限位仍是 [%.1f, %.1f]'
+                               % (n, rest, rawBefore, rawAfter, shift, lo, hi))
+            saveJointState(self.jointState)
+        for line in results:
+            self.log(line)
+        return results
+
+    def alignToRest(self, joints):
+        results = []
+        with self.lock:
+            if self.status != 'connected':
+                raise RuntimeError('device not connected')
+            for n in joints:
+                if n not in kJointStatic:
+                    raise RuntimeError('joint %s not found' % n)
+                rest = kJointDefaults[n]['rest']
+                raw = self.anglesRaw[n]
+                self.jointState[n]['offset'] = rest - raw
+                lo, hi = self.limitsOf(n)
+                results.append('J%d 当前固件读数 %.2f 标记为 L 位 %.2f，显示偏移 %.2f，限位仍为 [%.1f, %.1f]'
+                               % (n, raw, rest, self.jointState[n]['offset'], lo, hi))
+            saveJointState(self.jointState)
+        for line in results:
+            self.log(line)
+        self.refreshAngles()
+        return results
+
+    def resetCoords(self):
+        with self.lock:
+            self.jointState = defaultJointState()
+            saveJointState(self.jointState)
+        self.log('面板显示偏移已清零（只改面板，没碰设备）；此刻显示的就是固件原始读数')
+        self.refreshAngles()
+
+    def setEnable(self, joints, enable):
+        targets = sorted(joints) if joints else sorted(kJointStatic)
+        with self.lock:
+            if self.status != 'connected':
+                raise RuntimeError('device not connected')
+            for n in targets:
+                if n not in kJointStatic:
+                    raise RuntimeError('joint %s not found' % n)
+                self.jointOf(n).set_enable(bool(enable))
+                self.enabled[n] = bool(enable)
+                self.enableStamp[n] = time.time()
+                self.enableRef[n] = self.anglesRaw[n]
+        label = 'J' + ',J'.join(str(n) for n in targets) if len(targets) < len(kJointStatic) else '全部关节'
+        self.log('%s enable=%s' % (label, enable))
+        time.sleep(0.2)
+        self.refreshAngles()
+        return label
+
+    def setParam(self, joints, name, value):
+        for candidate in (name, 'set_' + name):
+            if candidate in kForbiddenMethods:
+                self.logBlocked('param write rejected: %s' % candidate)
+                forbid(candidate)
+        if name not in kParamSpec:
+            self.logBlocked('param write rejected: unknown %r' % name)
+            raise RuntimeError('参数 %r 不在白名单里，面板不允许写' % name)
+        spec = kParamSpec[name]
+        if spec['kind'] == 'bool':
+            value = bool(value)
+        elif spec['kind'] == 'int':
+            value = int(value)
+        else:
+            value = float(value)
+        if spec['kind'] != 'bool':
+            if value < spec['min'] or value > spec['max']:
+                raise RuntimeError('%s = %s 超出允许区间 [%s, %s]'
+                                   % (name, value, spec['min'], spec['max']))
+        with self.lock:
+            if self.status != 'connected':
+                raise RuntimeError('device not connected')
+            for n in joints:
+                if n not in kJointStatic:
+                    raise RuntimeError('joint %s not found' % n)
+                getattr(self.jointOf(n), 'set_' + name)(value)
+            self.params[name] = value
+            saveParams(self.params)
+        self.log('param %s=%s on %s (EEPROM)' % (name, value, joints))
+
+    def rejectDangerous(self, label):
+        self.logBlocked('endpoint rejected: %s' % label)
+        forbid(label)
+
+
+session = RobotSession()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'dummy-panel/1.2'
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def sendJson(self, payload, code=200):
+        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def sendFile(self, path, contentType):
+        try:
+            with open(path, 'rb') as handle:
+                body = handle.read()
+        except OSError:
+            self.sendJson(dict(ok=False, error='file not found'), 404)
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', contentType)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split('?')[0].rstrip('/') or '/'
+        if path in ('/', '/index.html'):
+            self.sendFile(os.path.join(kHomeDir, 'index.html'), 'text/html; charset=utf-8')
+            return
+        if path.startswith('/api/state'):
+            self.sendJson(dict(ok=True, **session.snapshot()))
+            return
+        if path == '/three.min.js':
+            self.sendFile(os.path.join(kHomeDir, 'three.min.js'), 'application/javascript; charset=utf-8')
+            return
+        self.sendJson(dict(ok=False, error='not found'), 404)
+
+    def do_POST(self):
+        length = int(self.headers.get('Content-Length') or 0)
+        raw = self.rfile.read(length) if length else b'{}'
+        try:
+            payload = json.loads(raw.decode('utf-8')) if raw else {}
+        except Exception:
+            self.sendJson(dict(ok=False, error='bad json'), 400)
+            return
+        path = self.path.split('?')[0].rstrip('/')
+        try:
+            if path in ('/api/zero', '/api/calibrate', '/api/reboot', '/api/erase'):
+                session.rejectDangerous(path.split('/')[-1])
+            elif path == '/api/home':
+                session.homeJoints([int(x) for x in payload.get('joints', [])])
+            elif path == '/api/homeall':
+                outcome = session.homeAllJoints()
+                self.sendJson(dict(ok=True, moved=outcome['moved'], skipped=outcome['skipped'],
+                                   message='; '.join(outcome['moved']),
+                                   **session.snapshot()))
+                return
+            elif path == '/api/alignrest':
+                results = session.alignToRest([int(x) for x in payload.get('joints', [])])
+                self.sendJson(dict(ok=True, message='; '.join(results), **session.snapshot()))
+                return
+            elif path == '/api/resetcoords':
+                session.resetCoords()
+            elif path == '/api/move':
+                session.moveJoints(payload.get('targets', []), False)
+            elif path == '/api/jog':
+                session.moveJoints(payload.get('targets', []), True)
+            elif path == '/api/enable':
+                label = session.setEnable([int(x) for x in payload.get('joints', [])],
+                                          bool(payload.get('enable')))
+                self.sendJson(dict(ok=True, label=label, **session.snapshot()))
+                return
+            elif path == '/api/param':
+                session.setParam([int(x) for x in payload.get('joints', [])],
+                                 payload.get('name', ''), payload.get('value'))
+            elif path == '/api/reconnect':
+                session.dropConnection('manual reconnect')
+            elif path == '/api/clearlog':
+                session.logLines.clear()
+            else:
+                self.sendJson(dict(ok=False, error='not found'), 404)
+                return
+        except ForbiddenOperation as exc:
+            self.sendJson(dict(ok=False, error=str(exc), blocked=True), 403)
+            return
+        except Exception as exc:
+            session.log('error: %s' % exc)
+            self.sendJson(dict(ok=False, error='%s' % exc), 400)
+            return
+        self.sendJson(dict(ok=True, **session.snapshot()))
+
+
+def main():
+    session.log('panel up · allowed: read / move / jog / homeAll / enable(per joint) / basic params / apply_home_offset(per joint)')
+    session.log('red line · never implemented: do_calibration, calibrate_home_offset, erase_configs, reboot, set_node_id')
+    threading.Thread(target=session.serviceLoop, daemon=True).start()
+    server = ThreadingHTTPServer((kBindHost, kPort), Handler)
+    session.log('panel listening on http://%s:%d' % (kBindHost, kPort))
+    print('dummy-panel listening on %s:%d' % (kBindHost, kPort), flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == '__main__':
+    main()

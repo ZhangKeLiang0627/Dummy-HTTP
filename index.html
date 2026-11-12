@@ -1,0 +1,1423 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dummy-Robot 控制台</title>
+<style>
+  :root {
+    --bg: #0a0d13;
+    --panel: #121722;
+    --panel2: #1a2130;
+    --panel3: #212a3b;
+    --line: #2a3345;
+    --line2: #38445c;
+    --text: #eaf0f8;
+    --dim: #8695ad;
+    --dim2: #63718a;
+    --accent: #3b82f6;
+    --accent2: #60a5fa;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --bad: #ef4444;
+    --violet: #a78bfa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0 26px 56px;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-size: 15px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "JetBrains Mono", "SF Mono", Consolas, "Courier New", monospace; font-variant-numeric: tabular-nums; }
+
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 22px 0 18px; margin-bottom: 20px;
+    border-bottom: 1px solid var(--line); flex-wrap: wrap;
+    position: sticky; top: 0; z-index: 20;
+    background: rgba(10,13,19,.94);
+    backdrop-filter: blur(10px);
+  }
+  .brand { display: flex; flex-direction: column; gap: 2px; margin-right: 6px; }
+  .brand h1 { font-size: 21px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  .brand .sub { font-size: 12px; color: var(--dim2); letter-spacing: .6px; text-transform: uppercase; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 7px 14px; border-radius: 999px;
+    background: var(--panel2); border: 1px solid var(--line);
+    font-size: 14px; color: var(--dim); white-space: nowrap;
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--dim2); flex: none; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 10px rgba(34,197,94,.8); }
+  .dot.bad { background: var(--bad); box-shadow: 0 0 10px rgba(239,68,68,.8); }
+  .dot.busy { background: var(--warn); box-shadow: 0 0 10px rgba(245,158,11,.8); }
+  .spacer { flex: 1; }
+
+  button {
+    background: var(--panel2); color: var(--text);
+    border: 1px solid var(--line2); border-radius: 9px;
+    padding: 11px 18px; font-size: 15px; font-weight: 550;
+    cursor: pointer; font-family: inherit;
+    transition: border-color .12s, background .12s, transform .06s;
+    white-space: nowrap;
+  }
+  button:hover { border-color: var(--accent); background: var(--panel3); }
+  button:active { transform: translateY(1px); }
+  button:disabled { opacity: .35; cursor: not-allowed; }
+  button:disabled:hover { border-color: var(--line2); background: var(--panel2); }
+  button.primary { background: #1d4ed8; border-color: #3b82f6; }
+  button.primary:hover { background: #2563eb; }
+  button.danger { background: #7f1d1d; border-color: #b91c1c; }
+  button.danger:hover { background: #991b1b; border-color: #ef4444; }
+  button.home { background: #14532d; border-color: #15803d; }
+  button.home:hover { background: #166534; border-color: #22c55e; }
+  button.accent { background: #1e3a8a; border-color: #2563eb; }
+  button.accent:hover { background: #1d4ed8; }
+  button.ghost { background: transparent; }
+  button.small { padding: 8px 12px; font-size: 14px; border-radius: 8px; }
+
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin-bottom: 20px; }
+  .kpi {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 14px 18px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .kpi .label { font-size: 12px; color: var(--dim2); letter-spacing: .7px; text-transform: uppercase; }
+  .kpi .value { font-size: 30px; font-weight: 650; line-height: 1.1; }
+  .kpi .value small { font-size: 15px; font-weight: 500; color: var(--dim); margin-left: 4px; }
+  .kpi.warn .value { color: var(--warn); }
+  .kpi.bad .value { color: var(--bad); }
+  .kpi.ok .value { color: var(--ok); }
+
+  .layout {
+    display: grid; grid-template-columns: minmax(0, 1fr) clamp(380px, 27vw, 540px);
+    gap: 18px; align-items: start;
+  }
+  .layout-main { min-width: 0; }
+  .layout-rail { position: sticky; top: 104px; }
+  .layout-rail .mirror { height: calc(100vh - 136px); min-height: 420px; max-height: 900px; }
+  @media (max-width: 1180px) {
+    .layout { grid-template-columns: 1fr; }
+    .layout-rail { position: static; }
+    .layout-rail .mirror { height: 470px; }
+  }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; }
+  @media (max-width: 840px) { .grid { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .card.over { border-color: #7f1d1d; box-shadow: 0 0 0 1px rgba(239,68,68,.35); }
+  .card.disabled { opacity: .72; border-color: #3f2f14; }
+  .card-head {
+    display: flex; align-items: center; gap: 10px;
+    padding: 13px 18px; background: var(--panel2); border-bottom: 1px solid var(--line);
+  }
+  .card-head .name { font-size: 21px; font-weight: 700; letter-spacing: .5px; }
+  .card-head .meta { font-size: 12px; color: var(--dim2); }
+  .card-head .tags { margin-left: auto; display: flex; gap: 6px; }
+  .tag {
+    font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 6px;
+    border: 1px solid var(--line2); color: var(--dim); letter-spacing: .4px;
+  }
+  .tag.on { color: #6ee7a0; border-color: #14532d; background: #0f2417; }
+  .tag.off { color: #fca5a5; border-color: #7f1d1d; background: #2a1113; }
+  .tag.over { color: #fecaca; border-color: #991b1b; background: #3a1416; }
+
+  .card-body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 14px; }
+
+  .readout { display: flex; align-items: flex-end; gap: 8px; }
+  .readout .deg {
+    font-size: 54px; font-weight: 650; letter-spacing: -2px; line-height: .92;
+    font-variant-numeric: tabular-nums;
+  }
+  .readout .unit { font-size: 18px; color: var(--dim); padding-bottom: 6px; }
+  .readout .raw { margin-left: auto; font-size: 12px; color: var(--dim2); padding-bottom: 8px; text-align: right; }
+  .card.over .readout .deg { color: var(--bad); }
+
+  .gauge { display: flex; flex-direction: column; gap: 5px; }
+  .track { position: relative; height: 12px; border-radius: 6px; background: #1c2432; overflow: visible; }
+  .track .zone { position: absolute; top: 0; bottom: 0; background: rgba(59,130,246,.18); border-radius: 6px; border-left: 1px solid #2c4a7a; border-right: 1px solid #2c4a7a; }
+  .track .cursor {
+    position: absolute; top: -5px; width: 4px; height: 22px;
+    background: var(--accent2); border-radius: 3px; transform: translateX(-50%);
+    transition: left .18s ease; box-shadow: 0 0 8px rgba(96,165,250,.8);
+  }
+  .card.over .track .cursor { background: var(--bad); box-shadow: 0 0 8px rgba(239,68,68,.9); }
+  .limits { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim2); }
+
+  input[type=range] {
+    -webkit-appearance: none; appearance: none;
+    width: 100%; height: 34px; background: transparent; cursor: grab; margin: 0;
+  }
+  input[type=range]:active { cursor: grabbing; }
+  input[type=range]::-webkit-slider-runnable-track {
+    height: 12px; border-radius: 6px;
+    background: linear-gradient(90deg, #172554, #1d4ed8);
+    border: 1px solid #2a3f66;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 26px; height: 26px; margin-top: -8px; border-radius: 50%;
+    background: #e0ecff; border: 3px solid #3b82f6;
+    box-shadow: 0 2px 8px rgba(37,99,235,.7);
+  }
+  input[type=range]::-moz-range-track {
+    height: 12px; border-radius: 6px;
+    background: linear-gradient(90deg, #172554, #1d4ed8); border: 1px solid #2a3f66;
+  }
+  input[type=range]::-moz-range-thumb {
+    width: 22px; height: 22px; border-radius: 50%;
+    background: #e0ecff; border: 3px solid #3b82f6;
+  }
+  input[type=range]:disabled { opacity: .35; cursor: not-allowed; }
+  .slider-hint { display: flex; justify-content: space-between; font-size: 12px; color: var(--dim2); }
+
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row + .row { margin-top: 12px; }
+  .row.grow > * { flex: 1; }
+
+  .field {
+    display: flex; align-items: center; gap: 8px;
+    background: #0c111b; border: 1px solid var(--line2); border-radius: 9px;
+    padding: 0 12px; flex: 1; min-width: 0;
+  }
+  .field span { font-size: 12px; color: var(--dim2); }
+  .field input {
+    flex: 1; min-width: 0; width: 100%;
+    background: transparent; border: none; color: var(--text);
+    font-size: 20px; font-weight: 600; padding: 9px 0;
+    font-family: "JetBrains Mono", Consolas, monospace; font-variant-numeric: tabular-nums;
+  }
+  .field input:focus { outline: none; }
+  .field:focus-within { border-color: var(--accent); }
+  .field input::-webkit-outer-spin-button,
+  .field input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+  .jog { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .jog button { padding: 10px 0; font-size: 16px; font-weight: 600; font-family: "JetBrains Mono", Consolas, monospace; }
+
+  .acts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .acts button { padding: 13px 8px; font-size: 15px; }
+
+  .over-note { font-size: 13px; color: #fca5a5; background: #2a1113; border: 1px solid #7f1d1d;
+               border-radius: 8px; padding: 8px 12px; }
+  .off-note { font-size: 13px; color: #fcd34d; background: #241a08; border: 1px solid #7c5c14;
+              border-radius: 8px; padding: 8px 12px; line-height: 1.5; }
+  .guard-note { font-size: 13px; color: #fdba74; background: #2a1708; border: 1px solid #9a4a12;
+                border-radius: 8px; padding: 8px 12px; line-height: 1.5; }
+
+  section { margin-top: 30px; }
+  section > h2 {
+    font-size: 13px; font-weight: 650; color: var(--dim);
+    text-transform: uppercase; letter-spacing: 1.2px;
+    margin: 0 0 12px; padding-bottom: 9px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 10px;
+  }
+  section > h2 .count { color: var(--dim2); font-weight: 500; letter-spacing: 0; text-transform: none; font-size: 12px; }
+  .panel-box { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; }
+  .hint { font-size: 14px; color: var(--dim); line-height: 1.8; margin: 0 0 14px; }
+  .hint:last-child { margin-bottom: 0; }
+  .hint b { color: var(--text); font-weight: 650; }
+  .hint code {
+    background: #0c111b; padding: 2px 7px; border-radius: 5px;
+    color: #9cc4ff; font-family: "JetBrains Mono", Consolas, monospace; font-size: 13px;
+  }
+  .hint kbd {
+    background: var(--panel3); border: 1px solid var(--line2); border-bottom-width: 2px;
+    padding: 1px 7px; border-radius: 5px; font-size: 13px; font-family: inherit; color: var(--text);
+  }
+
+  .forbid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .forbid .item { background: #1a1113; border: 1px solid #4a1d1f; border-radius: 10px; padding: 13px 15px; }
+  .forbid .cmd {
+    font-family: "JetBrains Mono", Consolas, monospace; font-size: 14px; font-weight: 600;
+    color: #ff8b84; display: flex; align-items: center; gap: 8px;
+  }
+  .forbid .why { margin-top: 6px; font-size: 13px; color: #b08a8a; line-height: 1.65; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--dim2); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .8px; }
+  th:last-child, td:last-child { width: 96px; text-align: right; padding-right: 0; }
+  td.num { font-family: "JetBrains Mono", Consolas, monospace; }
+  input.pv {
+    width: 116px; padding: 9px 11px; font-size: 15px; font-weight: 600;
+    background: #0c111b; color: var(--text);
+    border: 1px solid var(--line2); border-radius: 8px;
+    font-family: "JetBrains Mono", Consolas, monospace; font-variant-numeric: tabular-nums;
+  }
+  input.pv:focus { outline: none; border-color: var(--accent); }
+  input.pv.dirty { border-color: var(--warn); background: #241a08; }
+  .dirty-note { font-size: 12px; color: var(--warn); margin-left: 8px; font-weight: 600; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip {
+    padding: 8px 16px; border-radius: 9px; font-size: 14px; font-weight: 600; cursor: pointer;
+    background: #0c111b; border: 1px solid var(--line2); color: var(--dim); user-select: none;
+    transition: all .12s;
+  }
+  .chip.on { background: rgba(59,130,246,.18); border-color: var(--accent); color: var(--accent2); }
+
+  .checkline { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--dim); cursor: pointer; }
+  .checkline input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
+
+  .mirror {
+    position: relative; height: 470px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+    background: radial-gradient(circle at 50% 24%, #16202f 0%, #0a0d13 68%);
+  }
+  .mirror canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+  .mirror canvas:active { cursor: grabbing; }
+  .mirror-hud {
+    position: absolute; left: 12px; right: 12px; bottom: 12px;
+    display: flex; justify-content: space-between; gap: 6px;
+    padding: 9px 13px; border-radius: 10px; font-size: 12px;
+    background: rgba(10,13,19,.82); border: 1px solid var(--line);
+  }
+  .mirror-hud i { font-style: normal; color: var(--dim2); margin-right: 6px; }
+  .mirror-hud b { color: var(--text); font-weight: 600; }
+  .mirror-tip { position: absolute; right: 14px; top: 12px; font-size: 12px; color: var(--dim2); }
+  .mirror-empty {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--dim2); font-size: 14px;
+  }
+
+  #log {
+    margin: 0; padding: 15px 18px; max-height: 250px; overflow-y: auto;
+    background: #070a10; border: 1px solid var(--line); border-radius: 12px;
+    font-family: "JetBrains Mono", Consolas, monospace; font-size: 13px;
+    line-height: 1.9; color: #9fb0c7; white-space: pre-wrap;
+  }
+
+  #toast {
+    position: fixed; right: 26px; bottom: 26px; z-index: 30;
+    padding: 14px 20px; border-radius: 11px; font-size: 15px; font-weight: 550;
+    background: #1f2937; border: 1px solid var(--line2);
+    box-shadow: 0 10px 30px rgba(0,0,0,.5);
+    opacity: 0; transform: translateY(10px); transition: opacity .18s, transform .18s;
+    pointer-events: none; max-width: 520px; line-height: 1.6;
+  }
+  #toast.show { opacity: 1; transform: translateY(0); }
+  #toast.err { border-color: var(--bad); color: #ffb4b0; }
+  #toast.ok { border-color: var(--ok); color: #b3f0bf; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <h1>Dummy-Robot 控制台</h1>
+    <span class="sub">6-DOF · REF / ODrive protocol</span>
+  </div>
+  <span class="badge"><span class="dot" id="statusDot"></span><span id="statusText">未连接</span></span>
+  <span class="badge mono" id="serialText">--</span>
+  <span class="spacer"></span>
+  <button id="btnGoHomeAll" class="home">全部回原点</button>
+  <button id="btnEnable">全部使能</button>
+  <button id="btnDisable" class="danger">全部失能</button>
+  <button id="btnReconnect">重新连接</button>
+</header>
+
+<div class="layout">
+<div class="layout-main">
+
+<div class="kpis">
+  <div class="kpi" id="kpiAlive"><span class="label">在线关节</span><span class="value">-- <small>/ 6</small></span></div>
+  <div class="kpi" id="kpiOver"><span class="label">超限关节</span><span class="value">--</span></div>
+  <div class="kpi" id="kpiDisabled"><span class="label">已失能</span><span class="value">--</span></div>
+</div>
+
+<div class="grid" id="cards"></div>
+
+<section>
+  <h2>零点写入 <span class="count">apply_home_offset · 逐关节 · CAN 0x15</span></h2>
+  <div class="panel-box" style="border-color:#1d4d2a">
+    <p class="hint">
+      <b>把当前姿态定义成该关节的基准角。</b>固件里对应 <code>ApplyPosAsHomeOffset()</code>：写
+      <code>encoderHomeOffset</code> 进 EEPROM。不动编码器标定表、不动电流、不动 PID，电机会保持不动。
+    </p>
+    <p class="hint">
+      <b>点之前必须把关节摆到它的基准姿态。</b>写完后该关节的面板读数会<b>立刻跳到基准值</b>，
+      限位保持固件写死的物理范围不变。摆错姿态点下去，读数和物理位置就会错位，只能重新摆正再写一次。
+    </p>
+    <p class="hint">
+      六个关节的基准姿态各不相同：
+      <b>J1</b> 中轴线（0°）· <b>J2</b> 压到限位那一端（-75°）· <b>J3</b> 大臂伸直朝上（180°）·
+      <b>J4 / J5 / J6</b> 中轴线（0°）。
+    </p>
+    <div class="row" id="homeRow"></div>
+  </div>
+</section>
+
+<section>
+  <h2>参数写入 <span class="count">写 EEPROM · 断电保留 · 没有撤销</span></h2>
+  <div class="panel-box">
+    <p class="hint">
+      固件的 CAN 命令表 0x11~0x1B 全是「设置并存储」，<b>没有查询命令</b>。所以这里显示的是固件默认值
+      或你上次写入的值，不是从板子里读回来的。改之前先看清作用关节，<b>写错只能再写一次盖回去</b>。
+    </p>
+    <div class="row">
+      <span class="hint" style="margin:0;width:78px">作用关节</span>
+      <div class="chips" id="paramJoints"></div>
+    </div>
+    <table>
+      <thead>
+        <tr><th style="width:210px">参数</th><th style="width:200px">值</th><th style="width:90px">单位</th><th>说明</th><th style="width:100px"></th></tr>
+      </thead>
+      <tbody id="paramBody"></tbody>
+    </table>
+    <div class="row" style="margin-top:16px">
+      <label class="checkline"><input type="checkbox" id="confirmWrite" checked> 每次写入前弹二次确认</label>
+      <span class="hint" style="margin:0">改过但还没应用的输入框会标黄，且不会被轮询冲掉</span>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>红线区 <span class="count">面板不实现 · 后端无调用路径</span></h2>
+  <div class="panel-box" style="border-color:#5c1f22">
+    <p class="hint">
+      <b>这些操作会覆盖 EEPROM 里已有的成果</b>（零点偏移、电流限幅、PID、编码器标定表）。一旦误触发，
+      机械臂就得拆开、单个电机重新标定再装回去。所以面板后端<b>没有写任何一条调用路径</b>，
+      下面只是列出被禁掉的东西，按钮全部禁用，点不动。
+    </p>
+    <div class="forbid" id="forbidList"></div>
+    <p class="hint" style="margin-top:16px">
+      特别说明：<code>robot.calibrate_home_offset</code> 是<b>整臂</b>流程——先把 J2/J3 电流降到 0.5A、
+      走位、对所有关节写零点、然后 <code>Reboot()</code>。它才是当初把电流刷成 0.5A 的元凶，
+      这条永远不进面板。你要的是逐关节版本，上面那块就是。
+    </p>
+  </div>
+</section>
+
+<section>
+  <h2>关于限位与角度基准</h2>
+  <div class="panel-box">
+    <p class="hint">
+      限位是从主控固件里读出来的死值：<code>dummy_robot.cpp</code> 里每个关节的
+      <code>CtrlStepMotor(_hcan, id, inverseDirection, reduction, limitMin, limitMax)</code> 最后两个参数。
+      J1 <code>[-170,170]</code>、J2 <code>[-75,90]</code>、J3 <code>[0,180]</code>、
+      J4 <code>[-180,180]</code>、J5 <code>[-120,100]</code>、J6 <code>[-720,720]</code>。
+      <b>面板不再自己平移限位</b>，只维护一个显示偏移量，把固件读数换算成真实关节角。
+      J5 的限位是<b>方向翻转后</b>的镜像值：固件里还写着 <code>[-100,120]</code>，翻向后物理行程在新符号下就是
+      <code>[-120,100]</code>；面板按镜像值收紧，避免把关节顶到机械死点。
+    </p>
+    <p class="hint">
+      <b>每个关节的基准角不一样，跟它的限位形态对应。</b>
+      J1 中轴线 0°（左右各 ±170°）· J2 压到限位那端 <code>-75°</code>（只能单向走到 90°）·
+      J3 大臂伸直朝上 <code>180°</code>（向回收递减到 0°）· J4 / J5 / J6 中轴线 0°。
+      基准角取错，限位判断就会和物理位置错开——比如 J2 若按中轴线当 0，往回走会直接撞限位堵转。
+    </p>
+    <p class="hint">
+      做过 <b>写零点</b> 之后，面板读数会跳到该关节的基准角，<b>限位永远取固件里写死的物理范围</b>，不会跟着零点漂。
+      <b>方向</b>由固件里的 <code>inverseDirection</code> 决定（只有 J6 是 <code>true</code>，J1~J5 全是 <code>false</code>），
+      面板不做任何镜像，改方向只能重编主控固件。方向一改，<b>读数符号和行程一起镜像</b>，
+      面板这边要同步 <code>inverse</code>、限位和显示偏移三样，否则运动和读数会各走各的。
+    </p>
+    <p class="hint">
+      <b>J4 的干涉规则</b>：回到原点姿态时，J3 和下面那一段臂是贴在一起的，这时候转 J4 超过 ±10°
+      就会撞到下面的臂。<b>J3 离原点不足 15° 时，面板拒绝下发任何 J4 动作</b>；要单独转 J4，
+      先把 J3 打开到 <b>165° 以下</b>，让上下两臂分开。
+    </p>
+    <p class="hint">
+      <b>「全部回原点」是分段的</b>：只要 J4 不在原点，就先 ① J3 开到 <b>155°</b> 让开 →
+      ② J4 回 <b>0°</b> → ③ J3 收回 <b>180°</b>，J1/J2/J5/J6 在 ① 阶段同时动。
+      ② 没到位就<b>不执行 ③</b>，J3 停在张开位置，宁可姿态不对也不压下去。
+    </p>
+    <p class="hint">
+      <b>角度对不上怎么办</b>：用手把关节摆到它的基准姿态（J3 就是大臂伸直朝上），
+      然后点下面那一排里对应的「标记为 L 位」。面板会把此刻的读数当作基准角，反推出显示偏移，
+      之后读数就都是真实关节角了。<b>只改面板显示，不发运动指令，电机动都不动。</b>
+      跟「写零点」的区别是：这个不写 EEPROM，只改面板。
+    </p>
+    <div class="row" id="alignRow"></div>
+    <div class="row" style="margin-top:14px">
+      <button id="btnResetCoords" class="danger">清零显示偏移</button>
+      <span class="hint" style="margin:0">清零后显示的就是固件原始读数；如果某个关节读数跑到限位外，说明它的编码器零点被改过。</span>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>操作日志</h2>
+  <div id="log"></div>
+</section>
+
+</div>
+<aside class="layout-rail">
+  <section style="margin-top:0">
+    <h2>3D 镜像 <span class="count">FK 复刻自固件 · 只读</span></h2>
+    <div class="mirror">
+      <canvas id="mirrorCanvas"></canvas>
+      <div class="mirror-hud mono">
+        <span><i>TCP X</i><b id="mirrorX">--</b></span>
+        <span><i>Y</i><b id="mirrorY">--</b></span>
+        <span><i>Z</i><b id="mirrorZ">--</b></span>
+        <span><i>离基座</i><b id="mirrorReach">--</b></span>
+      </div>
+      <div class="mirror-tip">拖动旋转 · 滚轮缩放</div>
+    </div>
+  </section>
+</aside>
+</div>
+
+<div id="toast"></div>
+
+<script src="/three.min.js"></script>
+<script>
+const kJoints = [1, 2, 3, 4, 5, 6];
+const state = {
+  data: null,
+  cards: {},
+  paramJoints: new Set([1, 2, 3, 4, 5, 6]),
+  dragging: new Set(),
+  busy: false,
+};
+const kParamLabels = {
+  current_limit: ['电流限幅', 'A', 'OVERLOAD 阈值，1A 是出厂值'],
+  velocity_limit: ['速度上限', 'rev/s', '位置模式的速度上限'],
+  acceleration: ['加速度', 'rev/s2', '运动规划加速度'],
+  dce_kp: ['KP', '', '位置环比例'],
+  dce_kv: ['KV', '', '速度前馈'],
+  dce_ki: ['KI', '', '积分'],
+  dce_kd: ['KD', '', '微分'],
+  enable_on_boot: ['上电自动使能', '', 'true / false'],
+  enable_stall_protect: ['堵转保护', '', 'true / false，默认关'],
+};
+
+function fmt(value, digits) {
+  if (value === null || value === undefined || !isFinite(value)) return '--';
+  const text = value.toFixed(digits);
+  return parseFloat(text) === 0 ? (0).toFixed(digits) : text;
+}
+
+function toast(text, kind, holdMs) {
+  const el = document.getElementById('toast');
+  el.textContent = text;
+  el.className = 'show ' + (kind || '');
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => { el.className = ''; }, holdMs || 3600);
+}
+
+async function post(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || 'request failed');
+  return data;
+}
+
+function buildCards() {
+  const wrap = document.getElementById('cards');
+  for (const n of kJoints) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="card-head">
+        <span class="name">J${n}</span>
+        <span class="meta" data-meta></span>
+        <span class="tags">
+          <span class="tag" data-tagen></span>
+          <span class="tag over" data-tagover style="display:none">超限</span>
+        </span>
+      </div>
+      <div class="card-body">
+        <div class="readout">
+          <span class="deg mono" data-deg>--</span>
+          <span class="unit">deg</span>
+          <span class="raw mono" data-raw></span>
+        </div>
+        <div class="gauge">
+          <div class="track"><div class="zone" data-zone></div><div class="cursor" data-cursor></div></div>
+          <div class="limits"><span data-lo class="mono"></span><span data-home class="mono"></span><span data-hi class="mono"></span></div>
+        </div>
+        <div>
+          <input type="range" data-range step="0.5">
+          <div class="slider-hint"><span>拖动选目标，松手即下发</span><span class="mono" data-rangeval></span></div>
+        </div>
+        <div class="row grow">
+          <label class="field">
+            <span>目标</span>
+            <input type="number" step="0.5" data-target placeholder="deg">
+          </label>
+          <button class="primary" data-go>转到</button>
+        </div>
+        <div class="jog">
+          <button data-nudge="-10">-10</button>
+          <button data-nudge="-1">-1</button>
+          <button data-nudge="1">+1</button>
+          <button data-nudge="10">+10</button>
+        </div>
+        <div class="acts">
+          <button data-toggleen>失能</button>
+          <button class="home" data-gohome>回 L 位</button>
+        </div>
+        <div class="off-note" data-offnote style="display:none">已失能 · 位置环不工作，可以用手摆位。转动之后失能标记会自动清除，按钮回到「失能」。</div>
+        <div class="guard-note" data-guardnote style="display:none"></div>
+        <div class="over-note" data-over style="display:none"></div>
+      </div>
+    `;
+    wrap.appendChild(card);
+    const ref = {};
+    const map = {
+      meta: '[data-meta]', tagen: '[data-tagen]',
+      tagover: '[data-tagover]', deg: '[data-deg]', raw: '[data-raw]',
+      zone: '[data-zone]', cursor: '[data-cursor]', lo: '[data-lo]', hi: '[data-hi]',
+      home: '[data-home]', range: '[data-range]', rangeval: '[data-rangeval]',
+      target: '[data-target]', go: '[data-go]', gohome: '[data-gohome]',
+      over: '[data-over]', offnote: '[data-offnote]',
+      guardnote: '[data-guardnote]', toggleen: '[data-toggleen]',
+    };
+    for (const key of Object.keys(map)) ref[key] = card.querySelector(map[key]);
+    ref.card = card;
+    ref.nudges = card.querySelectorAll('[data-nudge]');
+
+    ref.go.addEventListener('click', () => moveTo(n, parseFloat(ref.target.value)));
+    ref.target.addEventListener('keydown', e => {
+      if (e.key === 'Enter') moveTo(n, parseFloat(ref.target.value));
+    });
+    ref.nudges.forEach(btn => btn.addEventListener('click', () => nudge(n, parseFloat(btn.dataset.nudge))));
+    ref.gohome.addEventListener('click', () => goHome(n));
+    ref.toggleen.addEventListener('click', () => toggleEnable(n));
+
+    ref.range.addEventListener('pointerdown', () => state.dragging.add(n));
+    ref.range.addEventListener('input', () => {
+      state.dragging.add(n);
+      ref.rangeval.textContent = parseFloat(ref.range.value).toFixed(1) + ' deg';
+      ref.target.value = parseFloat(ref.range.value).toFixed(1);
+    });
+    ref.range.addEventListener('change', () => {
+      state.dragging.delete(n);
+      moveTo(n, parseFloat(ref.range.value));
+    });
+    state.cards[n] = ref;
+  }
+}
+
+function buildParamJoints() {
+  const wrap = document.getElementById('paramJoints');
+  for (const n of kJoints) {
+    const chip = document.createElement('span');
+    chip.className = 'chip on';
+    chip.textContent = 'J' + n;
+    chip.addEventListener('click', () => {
+      if (state.paramJoints.has(n)) state.paramJoints.delete(n);
+      else state.paramJoints.add(n);
+      chip.classList.toggle('on');
+    });
+    wrap.appendChild(chip);
+  }
+}
+
+function buildHomeButtons() {
+  const wrap = document.getElementById('homeRow');
+  for (const n of kJoints) {
+    const btn = document.createElement('button');
+    btn.className = 'small home';
+    btn.textContent = 'J' + n + ' 写零点';
+    btn.addEventListener('click', () => applyHome([n]));
+    wrap.appendChild(btn);
+  }
+}
+
+function buildAlignButtons() {
+  const wrap = document.getElementById('alignRow');
+  for (const n of kJoints) {
+    const btn = document.createElement('button');
+    btn.className = 'small';
+    btn.textContent = 'J' + n + ' 标记为 L 位';
+    btn.addEventListener('click', () => alignToRest([n]));
+    wrap.appendChild(btn);
+  }
+}
+
+async function alignToRest(joints) {
+  const rows = [];
+  for (const n of joints) {
+    const j = (state.data && state.data.joints || []).find(x => x.n === n);
+    if (!j || j.deg === null) { toast('还没读到 J' + n + ' 的角度', 'err'); return; }
+    rows.push({ n, raw: j.raw, rest: j.homeDeg });
+  }
+  const text = rows.map(r =>
+    'J' + r.n + '：固件读数 ' + r.raw.toFixed(2) + '，把这里当作 L 位 ' + r.rest.toFixed(1) + ' deg'
+  ).join('\n');
+  if (!confirm('把当前位置标记为该关节的 L 位？\n\n' + text +
+               '\n\n只改面板显示偏移，不写 EEPROM、不发运动指令，电机动都不动。\n' +
+               '前提是你已经用手把这个关节摆到了物理 L 位姿态。')) return;
+  try {
+    const data = await post('/api/alignrest', { joints: joints });
+    toast('J' + joints.join(', J') + ' 已按 L 位对齐', 'ok');
+    render(data);
+  } catch (err) {
+    toast(String(err.message), 'err');
+  }
+}
+
+function buildForbidList(list) {
+  const wrap = document.getElementById('forbidList');
+  if (wrap.dataset.built === '1' || !list) return;
+  for (const item of list) {
+    const el = document.createElement('div');
+    el.className = 'item';
+    el.innerHTML = `<div class="cmd"><span>禁用</span>${item.name}</div>` +
+                   `<div class="why">${item.reason}</div>`;
+    wrap.appendChild(el);
+  }
+  wrap.dataset.built = '1';
+}
+
+function j3HomeBlocked(target) {
+  const data = state.data;
+  if (!data || !data.joints) return null;
+  const limit = data.j3GuardLimit;
+  if (target === undefined || !isFinite(target) || target <= limit) return null;
+  const j4 = data.joints.find(x => x.n === 4);
+  if (!j4 || j4.deg === null) return null;
+  if (Math.abs(j4.deg - j4.homeDeg) <= 0.5) return null;
+  return 'J4 现在 ' + j4.deg.toFixed(1) + '°，不在原点。J3 收到 ' + target.toFixed(1) +
+    '° 会压到它，先让 J4 回 ' + j4.homeDeg.toFixed(0) + '°（或直接点「全部回原点」按顺序走）。';
+}
+
+async function moveTo(n, deg) {
+  if (!isFinite(deg)) { toast('请输入目标角度', 'err'); return; }
+  const joint = (state.data && state.data.joints || []).find(x => x.n === n);
+  if (joint && !joint.enabled) {
+    toast('J' + n + ' 处于失能状态，位置环不工作。先点「使能」再下发运动', 'err');
+    return;
+  }
+  if (n === 4 && state.data && state.data.j4Clear === false) {
+    toast('J3 还没打开（离原点仅 ' + state.data.j3Gap.toFixed(1) + '°），此时转 J4 会撞下臂。先把 J3 开到 ' +
+          Math.round(state.data.j3GuardLimit) + '° 以下', 'err');
+    return;
+  }
+  const block = n === 3 ? j3HomeBlocked(deg) : null;
+  if (block) { toast(block, 'err'); return; }
+  try {
+    await post('/api/move', { targets: [{ joint: n, deg: deg }] });
+    toast('J' + n + ' → ' + deg.toFixed(2) + ' deg', 'ok');
+    poll();
+  } catch (err) {
+    toast(String(err.message), 'err');
+  }
+}
+
+async function nudge(n, delta) {
+  const joint = (state.data && state.data.joints || []).find(x => x.n === n);
+  if (joint && !joint.enabled) {
+    toast('J' + n + ' 处于失能状态，位置环不工作。先点「使能」再点动', 'err');
+    return;
+  }
+  if (n === 4 && state.data && state.data.j4Clear === false) {
+    toast('J3 还没打开（离原点仅 ' + state.data.j3Gap.toFixed(1) + '°），此时点动 J4 会撞下臂。先把 J3 开到 ' +
+          Math.round(state.data.j3GuardLimit) + '° 以下', 'err');
+    return;
+  }
+  const block = n === 3 && joint && joint.deg !== null ? j3HomeBlocked(joint.deg + delta) : null;
+  if (block) { toast(block, 'err'); return; }
+  try {
+    await post('/api/jog', { targets: [{ joint: n, delta: delta }] });
+    toast('J' + n + ' 移动 ' + (delta > 0 ? '+' : '') + delta + ' deg', 'ok');
+    poll();
+  } catch (err) {
+    toast(String(err.message), 'err');
+  }
+}
+
+async function toggleEnable(n) {
+  const j = (state.data && state.data.joints || []).find(x => x.n === n);
+  if (!j) return;
+  const enable = !j.enabled;
+  if (!enable && !confirm('单独失能 J' + n + '？\n\n' +
+      '只有 J' + n + ' 会卸力，其它关节保持使能继续支撑。\n' +
+      '失能的关节会靠重力自由下落，注意别让连杆砸到东西或扯到线。\n\n继续？')) return;
+  try {
+    const data = await post('/api/enable', { joints: [n], enable: enable });
+    toast((data.label || ('J' + n)) + (enable ? ' 已使能' : ' 已失能'), enable ? 'ok' : 'err');
+    render(data);
+  } catch (err) {
+    toast(String(err.message), 'err');
+  }
+}
+
+async function goHomeAll() {
+  const joints = (state.data && state.data.joints || []);
+  if (!joints.length) { toast('还没读到关节状态', 'err'); return; }
+  const j3 = joints.find(j => j.n === 3);
+  const j4 = joints.find(j => j.n === 4);
+  const j3Moving = !!(j3 && j3.enabled);
+  const j4Moving = !!(j4 && j4.enabled);
+  const j4OffRest = !!(j4 && j4.deg !== null && Math.abs(j4.deg - j4.homeDeg) > 0.5);
+  const j4NeedsOpen = j4OffRest && j4Moving && j3Moving && state.data.j4Clear === false;
+  const staged = j4OffRest && j4Moving && j3Moving;
+  const openDeg = state.data.j4OpenDeg === undefined ? 155 : state.data.j4OpenDeg;
+  const lines = joints.map(j => {
+    const target = Math.max(j.lo, Math.min(j.hi, j.homeDeg));
+    const cur = j.deg === null ? '--' : j.deg.toFixed(2) + '°';
+    if (!j.enabled) return '  J' + j.n + '  ' + cur + '  →  跳过（已失能）';
+    if (j.n === 4) return '  J4  ' + cur + '  →  ' + target.toFixed(1) + '°' +
+      (staged ? '  （等 J3 让开后回零）' : '');
+    if (j.n === 3 && staged) {
+      return '  J3  ' + cur + '  →  ' + (j4NeedsOpen ? openDeg.toFixed(1) + '° 让开 → J4 归零后 → ' : '') +
+        target.toFixed(1) + '°';
+    }
+    return '  J' + j.n + '  ' + cur + '  →  ' + target.toFixed(1) + '°';
+  }).join('\n');
+  const plan = staged
+    ? (j4NeedsOpen
+        ? '\n\nJ4 不在原点，必须先按顺序动，否则 J3 收回去会压到 J4：\n' +
+          '  ① J3 开到 ' + openDeg.toFixed(0) + '° 让开 → ② J4 回 ' + j4.homeDeg.toFixed(0) + '° → ③ J3 收回 ' + j3.homeDeg.toFixed(0) + '°\n' +
+          'J1/J2/J5/J6 在 ① 阶段同时启动。② 没到位就不会执行 ③，J3 停在张开位置不收回。'
+        : '\n\nJ4 不在原点：先让 J4 回 ' + j4.homeDeg.toFixed(0) + '°，等它到位再收 J3。\n' +
+          'J4 没到位就不会收 J3，J3 停在当前张开位置。')
+    : '\n\nJ4 已经在原点，六个关节同时开动。';
+  if (!confirm('全部关节回到原点（各自的 L 位）？\n\n' + lines + plan +
+               '\n\n整个过程按 10 deg/s 走，界面会卡住几秒（服务端持锁等关节到位），属正常。\n' +
+               '这是纯运动指令：不写零点、不写 EEPROM、不动电流和 PID。继续？')) return;
+  const btn = document.getElementById('btnGoHomeAll');
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '回原点中…';
+  toast(staged
+    ? (j4NeedsOpen ? '回原点：J3 先让开，再让 J4 归零，最后收 J3' : '回原点：先让 J4 归零，再收 J3')
+    : '全部回原点中…', 'ok', 30000);
+  try {
+    const data = await post('/api/homeall', {});
+    const skipped = (data.skipped || []);
+    toast((skipped.length ? '已回原点，跳过 J' + skipped.join(', J') + '（失能）' : '已回原点') +
+          (staged ? '，J4 已归零后 J3 才收回' : ''), 'ok');
+    render(data);
+  } catch (err) {
+    toast(String(err.message), 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+    poll();
+  }
+}
+
+async function goHome(n) {
+  const j = (state.data && state.data.joints || []).find(x => x.n === n);
+  if (!j) return;
+  const target = Math.max(j.lo, Math.min(j.hi, j.homeDeg));
+  if (!confirm('把 J' + n + ' 开到 L 位（' + target.toFixed(2) + ' deg）？\n\n' +
+               '这是固件定义的 rest 位姿，落在当前限位 [' + j.lo.toFixed(1) + ', ' + j.hi.toFixed(1) + '] 之内，' +
+               '用来把超限的关节拉回可动范围。')) return;
+  moveTo(n, target);
+}
+
+async function applyHome(joints) {
+  const rows = [];
+  for (const n of joints) {
+    const j = (state.data && state.data.joints || []).find(x => x.n === n);
+    if (!j || j.deg === null) { toast('还没读到 J' + n + ' 的角度', 'err'); return; }
+    rows.push({ n, deg: j.deg, lo: j.lo, hi: j.hi, base: j.homeDeg });
+  }
+  const text = rows.map(r =>
+    'J' + r.n + '：当前 ' + r.deg.toFixed(2) + '°　→　写完后显示 ' + r.base.toFixed(1) + '°'
+  ).join('\n');
+  if (!confirm('把当前姿态定义成关节基准角（CAN 0x15，写 EEPROM）？\n\n' + text +
+               '\n\n前提：关节此刻必须已经摆在它的基准姿态上。\n' +
+               'J1 中轴线 0° · J2 压到限位 -75° · J3 大臂伸直朝上 180° · J4/J5/J6 中轴线 0°\n\n' +
+               '写完后面板读数会跳到上面的基准值，限位不变。\n' +
+               '不动编码器标定表、不动电流、不动 PID，电机会保持不动。\n' +
+               '摆错姿态点下去只能重新摆正再写一次。继续？')) return;
+  try {
+    await post('/api/home', { joints: joints });
+    toast('J' + joints.join(', J') + ' 零点已写入', 'ok');
+    poll();
+  } catch (err) {
+    toast(String(err.message), 'err');
+  }
+}
+
+function readValue(name, input) {
+  const spec = state.data && state.data.paramSpec && state.data.paramSpec[name];
+  const rawText = input.value.trim();
+  if (spec && spec.kind === 'bool') {
+    return ['true', '1', 'True', 'TRUE'].includes(rawText);
+  }
+  const value = (spec && spec.kind === 'int') ? parseInt(rawText, 10) : parseFloat(rawText);
+  if (!isFinite(value)) return null;
+  return value;
+}
+
+async function applyParam(name, input) {
+  const joints = Array.from(state.paramJoints).sort();
+  if (!joints.length) { toast('先选至少一个关节', 'err'); return; }
+  const value = readValue(name, input);
+  if (value === null) { toast('数值不合法', 'err'); return; }
+  const spec = state.data && state.data.paramSpec[name];
+  if (spec && spec.kind !== 'bool' && (value < spec.min || value > spec.max)) {
+    toast(name + ' 超出允许区间 [' + spec.min + ', ' + spec.max + ']', 'err');
+    return;
+  }
+  if (document.getElementById('confirmWrite').checked) {
+    const ok = confirm('写入 EEPROM（断电保留）\n\n' +
+                       joints.map(n => 'J' + n).join(', ') + '\n' + name + ' = ' + value +
+                       '\n\n没有撤销，写错只能再写一次盖回去。继续？');
+    if (!ok) return;
+  }
+  try {
+    await post('/api/param', { joints: joints, name: name, value: value });
+    toast(name + ' = ' + value + ' 已写入 ' + joints.join(','), 'ok');
+    input.value = value;
+    markDirty(input, false);
+    poll();
+  } catch (err) {
+    toast(String(err.message), 'err');
+  }
+}
+
+function markDirty(input, dirty) {
+  input.dataset.dirty = dirty ? '1' : '';
+  input.classList.toggle('dirty', !!dirty);
+  const note = input.parentElement.querySelector('.dirty-note');
+  if (dirty && !note) {
+    const span = document.createElement('span');
+    span.className = 'dirty-note';
+    span.textContent = '未应用';
+    input.parentElement.appendChild(span);
+  } else if (!dirty && note) {
+    note.remove();
+  }
+}
+
+function buildParamRows(spec) {
+  const body = document.getElementById('paramBody');
+  if (body.dataset.built === '1') return;
+  for (const name of Object.keys(spec)) {
+    const meta = kParamLabels[name] || [name, '', ''];
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td class="mono" style="font-size:14px">${name}</td>
+      <td><input class="pv" type="text" data-pv="${name}"></td>
+      <td class="mono" style="color:var(--dim2)">${meta[1]}</td>
+      <td style="color:var(--dim)">${meta[2]}</td>
+      <td><button class="small accent" data-apply="${name}">应用</button></td>
+    `;
+    body.appendChild(tr);
+    const input = tr.querySelector('[data-pv]');
+    tr.querySelector('[data-apply]').addEventListener('click', () => applyParam(name, input));
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') applyParam(name, input); });
+    input.addEventListener('input', () => markDirty(input, true));
+  }
+  body.dataset.built = '1';
+}
+
+function renderKpis(data) {
+  const alive = data.joints.filter(j => j.deg !== null).length;
+  const over = data.joints.filter(j => Math.abs(j.over) > 1e-6).length;
+  const disabled = data.joints.filter(j => !j.enabled).length;
+
+  const aliveEl = document.getElementById('kpiAlive');
+  aliveEl.querySelector('.value').innerHTML = alive + ' <small>/ 6</small>';
+  aliveEl.className = 'kpi ' + (alive === 6 ? 'ok' : alive > 0 ? 'warn' : 'bad');
+
+  const overEl = document.getElementById('kpiOver');
+  overEl.querySelector('.value').textContent = over;
+  overEl.className = 'kpi ' + (over ? 'bad' : '');
+
+  const disEl = document.getElementById('kpiDisabled');
+  disEl.querySelector('.value').textContent = disabled;
+  disEl.className = 'kpi ' + (disabled ? 'warn' : '');
+
+}
+
+function render(data) {
+  state.data = data;
+  const dot = document.getElementById('statusDot');
+  const text = document.getElementById('statusText');
+  if (data.status === 'connected') {
+    dot.className = 'dot ok';
+    text.textContent = '已连接';
+  } else if (data.status === 'connecting') {
+    dot.className = 'dot busy';
+    text.textContent = '连接中';
+  } else if (data.status === 'error') {
+    dot.className = 'dot bad';
+    text.textContent = '连接失败';
+  } else {
+    dot.className = 'dot';
+    text.textContent = '未连接';
+  }
+  document.getElementById('serialText').textContent = data.serial || '--';
+  const connected = data.status === 'connected';
+  document.getElementById('btnEnable').disabled = !connected;
+  document.getElementById('btnDisable').disabled = !connected;
+  document.getElementById('btnGoHomeAll').disabled = !connected;
+
+  renderKpis(data);
+  updateMirror(connected ? data.joints : null);
+
+  for (const j of data.joints) {
+    const ref = state.cards[j.n];
+    if (!ref) continue;
+    const over = Math.abs(j.over) > 1e-6;
+    ref.card.classList.toggle('over', over);
+    ref.card.classList.toggle('disabled', !j.enabled);
+    ref.meta.textContent = '减速比 ' + j.reduction + (j.inverse ? ' · 反向' : ' · 正向');
+    ref.tagen.textContent = j.enabled ? '使能' : '失能';
+    ref.tagen.className = 'tag ' + (j.enabled ? 'on' : 'off');
+    ref.tagover.style.display = over ? '' : 'none';
+    ref.deg.textContent = fmt(j.deg, 2);
+    ref.raw.textContent = 'raw ' + fmt(j.raw, 2);
+    ref.lo.textContent = fmt(j.lo, 1);
+    ref.hi.textContent = fmt(j.hi, 1);
+    ref.home.textContent = 'L ' + fmt(j.homeDeg, 1);
+    ref.toggleen.textContent = j.enabled ? '失能' : '使能';
+    ref.toggleen.className = j.enabled ? 'danger' : 'home';
+
+    ref.over.textContent = over ? ('超出限位 ' + j.over.toFixed(2) + ' deg，点「回 L 位」拉回可动范围') : '';
+    ref.over.style.display = over ? '' : 'none';
+    ref.offnote.style.display = j.enabled ? 'none' : '';
+    if (j.n === 4 && state.data && state.data.j4Clear === false) {
+      const gap = state.data.j3Gap;
+      ref.guardnote.style.display = '';
+      ref.guardnote.textContent = 'J3 只离开原点 ' + (gap === null || gap === undefined ? '--' : gap.toFixed(1)) +
+        '°，上下两臂还贴在一起，此时转 J4 超过 ±10° 就会撞到下面的臂。' +
+        '要转 J4 先把 J3 打开到 ' + Math.round(state.data.j3GuardLimit) + '° 以下。' +
+        '「全部回原点」会先把 J3 开到 ' + Math.round(state.data.j4OpenDeg) + '° 让开，再让 J4 回零，最后才收 J3。';
+    } else {
+      ref.guardnote.style.display = 'none';
+    }
+
+    ref.zone.style.left = '0%';
+    ref.zone.style.right = '0%';
+    if (j.deg !== null) {
+      const span = j.hi - j.lo || 1;
+      const pos = Math.max(0, Math.min(100, (j.deg - j.lo) / span * 100));
+      ref.cursor.style.left = pos + '%';
+    }
+
+    ref.range.min = j.lo;
+    ref.range.max = j.hi;
+    ref.range.disabled = !connected;
+    if (!state.dragging.has(j.n)) {
+      const value = j.deg === null ? Math.max(j.lo, Math.min(j.hi, j.homeDeg)) : j.deg;
+      ref.range.value = Math.max(j.lo, Math.min(j.hi, value));
+      ref.rangeval.textContent = parseFloat(ref.range.value).toFixed(1) + ' deg';
+    }
+
+    ref.nudges.forEach(btn => { btn.disabled = !connected; });
+    ref.go.disabled = !connected;
+    ref.gohome.disabled = !connected;
+    ref.toggleen.disabled = !connected;
+  }
+
+  if (data.paramSpec && !builtOnce.paramRows) {
+    buildParamRows(data.paramSpec);
+    builtOnce.paramRows = true;
+  }
+  if (data.forbidden && !builtOnce.forbidList) {
+    buildForbidList(data.forbidden);
+    builtOnce.forbidList = true;
+  }
+  if (data.params) {
+    for (const name of Object.keys(data.params)) {
+      const input = document.querySelector('[data-pv="' + name + '"]');
+      if (!input) continue;
+      if (input.dataset.dirty === '1') continue;
+      if (document.activeElement === input) continue;
+      input.value = data.params[name];
+    }
+  }
+
+  const logEl = document.getElementById('log');
+  const logText = (data.log || []).join('\n');
+  if (logText !== lastLogText) {
+    const nearBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
+    logEl.textContent = logText;
+    lastLogText = logText;
+    if (nearBottom) logEl.scrollTop = logEl.scrollHeight;
+  }
+}
+
+let lastLogText = '';
+let pollInFlight = false;
+let pollTimer = null;
+const kPollMs = 150;
+const builtOnce = { paramRows: false, forbidList: false };
+
+function schedulePoll(delay) {
+  if (pollTimer) clearTimeout(pollTimer);
+  pollTimer = setTimeout(poll, delay);
+}
+
+async function poll() {
+  if (pollInFlight) return;
+  pollInFlight = true;
+  try {
+    const res = await fetch('/api/state', { cache: 'no-store' });
+    const data = await res.json();
+    if (data.ok) render(data);
+  } catch (err) {
+    document.getElementById('statusDot').className = 'dot bad';
+    document.getElementById('statusText').textContent = '服务未响应';
+  } finally {
+    pollInFlight = false;
+    schedulePoll(kPollMs);
+  }
+}
+
+document.getElementById('btnReconnect').addEventListener('click', async () => {
+  try { await post('/api/reconnect', {}); toast('正在重新连接', 'ok'); schedulePoll(1200); }
+  catch (err) { toast(String(err.message), 'err'); }
+});
+document.getElementById('btnGoHomeAll').addEventListener('click', goHomeAll);
+document.getElementById('btnEnable').addEventListener('click', async () => {
+  try { await post('/api/enable', { enable: true }); toast('全部关节已使能', 'ok'); poll(); }
+  catch (err) { toast(String(err.message), 'err'); }
+});
+document.getElementById('btnDisable').addEventListener('click', async () => {
+  if (!confirm('全部失能？\n\n六个关节同时卸力，机械臂会整体垮下来。\n' +
+               '只想让单个关节卸力，用卡片上的「失能」按钮。继续？')) return;
+  try { await post('/api/enable', { enable: false }); toast('全部关节已失能', 'err'); poll(); }
+  catch (err) { toast(String(err.message), 'err'); }
+});
+document.getElementById('btnResetCoords').addEventListener('click', async () => {
+  if (!confirm('把显示偏移全部清零？\n\n只改面板显示，不向设备发任何指令。\n' +
+               '清零后角度读数就是固件原始值，做过写零点的关节会整体跳一段，' +
+               '如果跳到限位外就会标红。')) return;
+  try { await post('/api/resetcoords', {}); toast('显示偏移已清零', 'ok'); poll(); }
+  catch (err) { toast(String(err.message), 'err'); }
+});
+const kFkInitPose = [0, -73, 180, 0, 0, 0];
+const kFkDhHome = [0, -90, 90, 0, 0, 0];
+const kFkDhAlpha = [-90, 0, 90, -90, 90, 0];
+const kFkSign = [-1, 1, 1, 1, -1, 1];
+const kFkLink = [
+  [0.035, -0.1265, 0.0],
+  [0.146, 0.0, 0.0],
+  [-0.052, 0.0, 0.117],
+  [0.0, 0.0, 0.0],
+  [0.0, 0.0, 0.0],
+  [0.0, 0.0, 0.0755],
+];
+const kFkRadius = [0.028, 0.021, 0.018, 0, 0, 0.014];
+const kHubRadius = [0.030, 0.026, 0.023, 0.021, 0.019, 0.016];
+const kHubWidth = [0.064, 0.058, 0.050, 0.046, 0.040, 0.030];
+const kArmHalfWidth = [0.026, 0.023, 0.019, 0, 0, 0];
+
+function fkFrame(thetaDeg, alphaDeg) {
+  const t = thetaDeg * Math.PI / 180;
+  const a = alphaDeg * Math.PI / 180;
+  const ct = Math.cos(t), st = Math.sin(t), ca = Math.cos(a), sa = Math.sin(a);
+  return [ct, -ca * st, sa * st, st, ca * ct, -sa * ct, 0, sa, ca];
+}
+
+function fkMultiply(a, b) {
+  const out = new Array(9);
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) {
+      out[r * 3 + c] = a[r * 3] * b[c] + a[r * 3 + 1] * b[3 + c] + a[r * 3 + 2] * b[6 + c];
+    }
+  }
+  return out;
+}
+
+function fkJointAngle(rawDeg, i) {
+  return kFkSign[i] * (rawDeg + kFkInitPose[i]) + kFkDhHome[i];
+}
+
+function solveFk(rawDeg) {
+  let frame = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  let x = 0, y = 0, z = 0;
+  const points = [];
+  for (let i = 0; i < 6; i++) {
+    frame = fkMultiply(frame, fkFrame(fkJointAngle(rawDeg[i], i), kFkDhAlpha[i]));
+    const link = kFkLink[i];
+    x += frame[0] * link[0] + frame[1] * link[1] + frame[2] * link[2];
+    y += frame[3] * link[0] + frame[4] * link[1] + frame[5] * link[2];
+    z += frame[6] * link[0] + frame[7] * link[1] + frame[8] * link[2];
+    points.push([x, y, z]);
+  }
+  return points;
+}
+
+const mirror = {
+  ready: false,
+  target: [0, 0, 0, 0, 0, 0],
+  current: [0, 0, 0, 0, 0, 0],
+  nodes: [],
+  azimuth: 42,
+  elevation: 15,
+  radius: 0.72,
+  lastX: 0,
+  lastY: 0,
+  dragging: false,
+  hudTick: 0,
+};
+
+function initMirror() {
+  const canvas = document.getElementById('mirrorCanvas');
+  if (!canvas) return;
+  if (!window.THREE) {
+    canvas.insertAdjacentHTML('afterend', '<div class="mirror-empty">three.min.js 没加载上，3D 视图不可用</div>');
+    return;
+  }
+  const renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(38, 1, 0.01, 12);
+  camera.up.set(0, 0, 1);
+
+  scene.add(new THREE.HemisphereLight(0xdce7ff, 0x141c28, 0.55));
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.0);
+  keyLight.position.set(0.5, -0.9, 1.4);
+  scene.add(keyLight);
+  const rimLight = new THREE.DirectionalLight(0x7ea6ff, 0.75);
+  rimLight.position.set(-1.0, 0.7, 0.5);
+  scene.add(rimLight);
+
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x0b0f16);
+  const addPanel = (hex, boost, position, size) => {
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(size, size),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(boost), side: THREE.DoubleSide }));
+    mesh.position.set(position[0], position[1], position[2]);
+    mesh.lookAt(0, 0, 0.15);
+    envScene.add(mesh);
+  };
+  addPanel(0xd9e4f2, 0.95, [0.7, -0.9, 1.1], 1.7);
+  addPanel(0x93b8ff, 0.62, [-1.3, 0.7, 0.6], 1.5);
+  addPanel(0xffffff, 0.42, [0.0, 1.5, -0.7], 1.2);
+  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(envScene, 0.02).texture;
+
+  const grid = new THREE.GridHelper(1.4, 14, 0x2f3d55, 0x1b2432);
+  grid.rotation.x = Math.PI / 2;
+  scene.add(grid);
+
+  const matPlate = new THREE.MeshStandardMaterial({ color: 0x171e29, metalness: 0.6, roughness: 0.52 });
+  const matShell = new THREE.MeshStandardMaterial({ color: 0x3a4559, metalness: 0.58, roughness: 0.4 });
+  const matCap = new THREE.MeshStandardMaterial({ color: 0x11161f, metalness: 0.5, roughness: 0.62 });
+  const matArm = new THREE.MeshStandardMaterial({ color: 0xa9bad0, metalness: 0.58, roughness: 0.44 });
+  const matSteel = new THREE.MeshStandardMaterial({ color: 0xdde8f6, metalness: 0.8, roughness: 0.36 });
+  const matAccent = new THREE.MeshStandardMaterial({
+    color: 0x3b82f6, metalness: 0.3, roughness: 0.35, emissive: 0x1d4ed8, emissiveIntensity: 0.55 });
+
+  const shadowDisc = new THREE.Mesh(new THREE.CircleGeometry(0.26, 56),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.34, depthWrite: false }));
+  shadowDisc.position.z = 0.0015;
+  scene.add(shadowDisc);
+
+  function makeHub(radius, width) {
+    const group = new THREE.Group();
+    const shell = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, width, 32), matShell);
+    shell.rotation.x = Math.PI / 2;
+    group.add(shell);
+    for (const side of [1, -1]) {
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.74, radius * 0.74, 0.006, 26), matCap);
+      cap.rotation.x = Math.PI / 2;
+      cap.position.z = side * (width / 2 + 0.003);
+      group.add(cap);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(radius * 0.8, 0.0024, 8, 36), matSteel);
+      ring.position.z = side * (width / 2 + 0.0045);
+      group.add(ring);
+      const pin = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.15, radius * 0.15, 0.005, 10), matSteel);
+      pin.rotation.x = Math.PI / 2;
+      pin.position.z = side * (width / 2 + 0.0075);
+      group.add(pin);
+    }
+    return group;
+  }
+
+  function makeArm(link, halfWidth, isColumn) {
+    const group = new THREE.Group();
+    const span = new THREE.Vector3(link[0], link[1], link[2]);
+    const length = span.length();
+    const dir = span.clone().normalize();
+    const mid = span.clone().multiplyScalar(0.5);
+    const align = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+
+    if (isColumn) {
+      const column = new THREE.Mesh(new THREE.CylinderGeometry(halfWidth * 0.86, halfWidth, length, 28), matArm);
+      column.position.copy(mid);
+      column.quaternion.copy(align);
+      group.add(column);
+      for (const ratio of [0.26, 0.74]) {
+        const collar = new THREE.Mesh(new THREE.CylinderGeometry(halfWidth * 1.12, halfWidth * 1.12, 0.009, 28), matCap);
+        collar.position.copy(dir).multiplyScalar(length * ratio);
+        collar.quaternion.copy(align);
+        group.add(collar);
+      }
+      return group;
+    }
+
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(halfWidth * 1.86, length * 0.96, halfWidth * 1.5), matShell);
+    beam.position.copy(mid);
+    beam.quaternion.copy(align);
+    group.add(beam);
+    for (const side of [1, -1]) {
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(halfWidth * 1.3, length * 0.8, halfWidth * 0.22), matArm);
+      rib.position.copy(mid);
+      rib.position.z += side * halfWidth * 0.86;
+      rib.quaternion.copy(align);
+      group.add(rib);
+    }
+    return group;
+  }
+
+  const baseGroup = new THREE.Group();
+  const basePlate = new THREE.Mesh(new THREE.CylinderGeometry(0.070, 0.079, 0.016, 56), matPlate);
+  basePlate.rotation.x = Math.PI / 2;
+  basePlate.position.z = 0.008;
+  baseGroup.add(basePlate);
+  const baseRim = new THREE.Mesh(new THREE.TorusGeometry(0.072, 0.0032, 10, 60), matSteel);
+  baseRim.position.z = 0.0165;
+  baseGroup.add(baseRim);
+  const baseRing = new THREE.Mesh(new THREE.TorusGeometry(0.048, 0.0026, 10, 52), matAccent);
+  baseRing.position.z = 0.0172;
+  baseGroup.add(baseRing);
+  for (let k = 0; k < 6; k++) {
+    const angle = k * Math.PI / 3 + Math.PI / 6;
+    const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.0042, 0.0042, 0.005, 10), matSteel);
+    bolt.rotation.x = Math.PI / 2;
+    bolt.position.set(Math.cos(angle) * 0.060, Math.sin(angle) * 0.060, 0.018);
+    baseGroup.add(bolt);
+  }
+  scene.add(baseGroup);
+
+  let parent = scene;
+  for (let i = 0; i < 6; i++) {
+    const node = new THREE.Object3D();
+    parent.add(node);
+    node.add(makeHub(kHubRadius[i], kHubWidth[i]));
+
+    const link = kFkLink[i];
+    const length = Math.hypot(link[0], link[1], link[2]);
+    if (length > 0.004) {
+      node.add(makeArm(link, kArmHalfWidth[i] || kHubRadius[i] * 0.92, i === 0));
+    }
+    mirror.nodes.push(node);
+
+    const pivot = new THREE.Object3D();
+    pivot.position.set(link[0], link[1], link[2]);
+    node.add(pivot);
+    parent = pivot;
+  }
+
+  const flange = new THREE.Group();
+  const flangeDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.007, 32), matCap);
+  flangeDisc.rotation.x = Math.PI / 2;
+  flange.add(flangeDisc);
+  const flangeFace = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.0085, 30), matShell);
+  flangeFace.rotation.x = Math.PI / 2;
+  flange.add(flangeFace);
+  const flangeRing = new THREE.Mesh(new THREE.TorusGeometry(0.0185, 0.0018, 8, 36), matAccent);
+  flangeRing.position.z = 0.0046;
+  flange.add(flangeRing);
+  for (let k = 0; k < 4; k++) {
+    const angle = k * Math.PI / 2 + Math.PI / 4;
+    const screw = new THREE.Mesh(new THREE.CylinderGeometry(0.0026, 0.0026, 0.0095, 10), matSteel);
+    screw.rotation.x = Math.PI / 2;
+    screw.position.set(Math.cos(angle) * 0.0132, Math.sin(angle) * 0.0132, 0);
+    flange.add(screw);
+  }
+  parent.add(flange);
+
+  mirror.qz = new THREE.Quaternion();
+  mirror.qx = new THREE.Quaternion();
+  mirror.axisZ = new THREE.Vector3(0, 0, 1);
+  mirror.axisX = new THREE.Vector3(1, 0, 0);
+  mirror.focus = new THREE.Vector3(0.01, 0, 0.155);
+  mirror.renderer = renderer;
+  mirror.scene = scene;
+  mirror.camera = camera;
+  mirror.ready = true;
+
+  bindMirrorPointer(canvas);
+  resizeMirror();
+  refreshMirrorHud();
+  window.addEventListener('resize', resizeMirror);
+  requestAnimationFrame(tickMirror);
+}
+
+function resizeMirror() {
+  if (!mirror.ready) return;
+  const canvas = mirror.renderer.domElement;
+  const width = canvas.clientWidth || 820;
+  const height = canvas.clientHeight || 470;
+  mirror.renderer.setSize(width, height, false);
+  mirror.camera.aspect = width / height;
+  mirror.camera.updateProjectionMatrix();
+}
+
+function bindMirrorPointer(canvas) {
+  canvas.addEventListener('pointerdown', event => {
+    mirror.dragging = true;
+    mirror.lastX = event.clientX;
+    mirror.lastY = event.clientY;
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (!mirror.dragging) return;
+    mirror.azimuth -= (event.clientX - mirror.lastX) * 0.42;
+    mirror.elevation = Math.max(-82, Math.min(86, mirror.elevation + (event.clientY - mirror.lastY) * 0.32));
+    mirror.lastX = event.clientX;
+    mirror.lastY = event.clientY;
+  });
+  const release = event => {
+    mirror.dragging = false;
+    if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+  };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('wheel', event => {
+    event.preventDefault();
+    mirror.radius = Math.max(0.38, Math.min(2.4, mirror.radius * (event.deltaY > 0 ? 1.09 : 0.92)));
+  }, { passive: false });
+}
+
+function tickMirror() {
+  if (!mirror.ready) return;
+  requestAnimationFrame(tickMirror);
+  for (let i = 0; i < 6; i++) {
+    mirror.current[i] += (mirror.target[i] - mirror.current[i]) * 0.3;
+    mirror.qz.setFromAxisAngle(mirror.axisZ, fkJointAngle(mirror.current[i], i) * Math.PI / 180);
+    mirror.qx.setFromAxisAngle(mirror.axisX, kFkDhAlpha[i] * Math.PI / 180);
+    mirror.nodes[i].quaternion.copy(mirror.qz).multiply(mirror.qx);
+  }
+  const azimuth = mirror.azimuth * Math.PI / 180;
+  const elevation = mirror.elevation * Math.PI / 180;
+  const focus = mirror.focus;
+  mirror.camera.position.set(
+    focus.x + mirror.radius * Math.cos(elevation) * Math.cos(azimuth),
+    focus.y + mirror.radius * Math.cos(elevation) * Math.sin(azimuth),
+    focus.z + mirror.radius * Math.sin(elevation));
+  mirror.camera.lookAt(focus);
+  mirror.renderer.render(mirror.scene, mirror.camera);
+  if (++mirror.hudTick % 6 === 0) refreshMirrorHud();
+}
+
+function refreshMirrorHud() {
+  const tcp = solveFk(mirror.current)[5];
+  document.getElementById('mirrorX').textContent = (tcp[0] * 1000).toFixed(0) + ' mm';
+  document.getElementById('mirrorY').textContent = (tcp[1] * 1000).toFixed(0) + ' mm';
+  document.getElementById('mirrorZ').textContent = (tcp[2] * 1000).toFixed(0) + ' mm';
+  document.getElementById('mirrorReach').textContent =
+    (Math.hypot(tcp[0], tcp[1], tcp[2]) * 1000).toFixed(0) + ' mm';
+}
+
+function updateMirror(joints) {
+  if (!mirror.ready || !joints) return;
+  for (const joint of joints) {
+    if (joint.n >= 1 && joint.n <= 6 && isFinite(joint.raw)) mirror.target[joint.n - 1] = joint.raw;
+  }
+}
+
+buildCards();
+buildParamJoints();
+buildHomeButtons();
+buildAlignButtons();
+initMirror();
+poll();
+</script>
+</body>
+</html>

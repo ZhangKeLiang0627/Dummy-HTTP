@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+panel_vm.env
+panel.log
+panel_joints.json
+panel_params.json
+*.bak
