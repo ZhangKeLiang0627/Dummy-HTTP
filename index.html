@@ -401,7 +401,7 @@
 <div class="grid" id="cards"></div>
 
 <section>
-  <h2>零点写入 <span class="count">apply_home_offset · 逐关节 · CAN 0x15</span></h2>
+  <h2>零点写入 <span class="count">apply_home_offset · 逐关节 / 整臂 · CAN 0x15</span></h2>
   <div class="panel-box" style="border-color:#1d4d2a">
     <p class="hint">
       <b>把当前姿态定义成该关节的基准角。</b>固件里对应 <code>ApplyPosAsHomeOffset()</code>：写
@@ -417,6 +417,22 @@
       <b>J4 / J5 / J6</b> 中轴线（0°）。
     </p>
     <div class="row" id="homeRow"></div>
+    <div class="row" style="margin-top:12px">
+      <button id="btnHomeAll" class="danger">全部关节写零点</button>
+      <span class="hint" style="margin:0">一次写完 J1~J6。整臂此刻必须就停在原点姿态，否则六个读数会一起错位。</span>
+    </div>
+    <div class="row" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
+      <span class="hint" style="margin:0;width:100%">
+        <b>读数对不上又不想写 EEPROM</b>：用手把关节摆到它的基准姿态，
+        点对应的「标记为 L 位」，面板把此刻读数当作基准角反推显示偏移。
+        <b>只改面板显示，不发运动指令，电机动都不动。</b>
+      </span>
+    </div>
+    <div class="row" id="alignRow"></div>
+    <div class="row" style="margin-top:12px">
+      <button id="btnResetCoords" class="small danger">清零显示偏移</button>
+      <span class="hint" style="margin:0">清零后显示的就是固件原始读数；如果某个关节读数跑到限位外，说明它的编码器零点被改过。</span>
+    </div>
   </div>
 </section>
 
@@ -454,58 +470,12 @@
     </p>
     <div class="forbid" id="forbidList"></div>
     <p class="hint" style="margin-top:16px">
-      特别说明：<code>robot.calibrate_home_offset</code> 是<b>整臂</b>流程——先把 J2/J3 电流降到 0.5A、
+      特别说明：<code>robot.calibrate_home_offset</code> 是<b>整臂标定</b>流程——先把 J2/J3 电流降到 0.5A、
       走位、对所有关节写零点、然后 <code>Reboot()</code>。它才是当初把电流刷成 0.5A 的元凶，
-      这条永远不进面板。你要的是逐关节版本，上面那块就是。
+      这条永远不进面板。
+      上面「全部关节写零点」<b>不是</b>它：只是把当前姿态记成六个关节的基准，
+      <b>不降电流、不走位、不重启</b>，但同样会覆盖 EEPROM 里的零点偏移，没有撤销。
     </p>
-  </div>
-</section>
-
-<section>
-  <h2>关于限位与角度基准</h2>
-  <div class="panel-box">
-    <p class="hint">
-      限位是从主控固件里读出来的死值：<code>dummy_robot.cpp</code> 里每个关节的
-      <code>CtrlStepMotor(_hcan, id, inverseDirection, reduction, limitMin, limitMax)</code> 最后两个参数。
-      J1 <code>[-170,170]</code>、J2 <code>[-75,90]</code>、J3 <code>[0,180]</code>、
-      J4 <code>[-180,180]</code>、J5 <code>[-120,100]</code>、J6 <code>[-720,720]</code>。
-      <b>面板不再自己平移限位</b>，只维护一个显示偏移量，把固件读数换算成真实关节角。
-      J5 的限位是<b>方向翻转后</b>的镜像值：固件里还写着 <code>[-100,120]</code>，翻向后物理行程在新符号下就是
-      <code>[-120,100]</code>；面板按镜像值收紧，避免把关节顶到机械死点。
-    </p>
-    <p class="hint">
-      <b>每个关节的基准角不一样，跟它的限位形态对应。</b>
-      J1 中轴线 0°（左右各 ±170°）· J2 压到限位那端 <code>-75°</code>（只能单向走到 90°）·
-      J3 大臂伸直朝上 <code>180°</code>（向回收递减到 0°）· J4 / J5 / J6 中轴线 0°。
-      基准角取错，限位判断就会和物理位置错开——比如 J2 若按中轴线当 0，往回走会直接撞限位堵转。
-    </p>
-    <p class="hint">
-      做过 <b>写零点</b> 之后，面板读数会跳到该关节的基准角，<b>限位永远取固件里写死的物理范围</b>，不会跟着零点漂。
-      <b>方向</b>由固件里的 <code>inverseDirection</code> 决定（只有 J6 是 <code>true</code>，J1~J5 全是 <code>false</code>），
-      面板不做任何镜像，改方向只能重编主控固件。方向一改，<b>读数符号和行程一起镜像</b>，
-      面板这边要同步 <code>inverse</code>、限位和显示偏移三样，否则运动和读数会各走各的。
-    </p>
-    <p class="hint">
-      <b>J4 的干涉规则</b>：回到原点姿态时，J3 和下面那一段臂是贴在一起的，这时候转 J4 超过 ±10°
-      就会撞到下面的臂。<b>J3 离原点不足 15° 时，面板拒绝下发任何 J4 动作</b>；要单独转 J4，
-      先把 J3 打开到 <b>165° 以下</b>，让上下两臂分开。
-    </p>
-    <p class="hint">
-      <b>「全部回原点」是分段的</b>：只要 J4 不在原点，就先 ① J3 开到 <b>155°</b> 让开 →
-      ② J4 回 <b>0°</b> → ③ J3 收回 <b>180°</b>，J1/J2/J5/J6 在 ① 阶段同时动。
-      ② 没到位就<b>不执行 ③</b>，J3 停在张开位置，宁可姿态不对也不压下去。
-    </p>
-    <p class="hint">
-      <b>角度对不上怎么办</b>：用手把关节摆到它的基准姿态（J3 就是大臂伸直朝上），
-      然后点下面那一排里对应的「标记为 L 位」。面板会把此刻的读数当作基准角，反推出显示偏移，
-      之后读数就都是真实关节角了。<b>只改面板显示，不发运动指令，电机动都不动。</b>
-      跟「写零点」的区别是：这个不写 EEPROM，只改面板。
-    </p>
-    <div class="row" id="alignRow"></div>
-    <div class="row" style="margin-top:14px">
-      <button id="btnResetCoords" class="danger">清零显示偏移</button>
-      <span class="hint" style="margin:0">清零后显示的就是固件原始读数；如果某个关节读数跑到限位外，说明它的编码器零点被改过。</span>
-    </div>
   </div>
 </section>
 
@@ -699,6 +669,8 @@ function buildHomeButtons() {
     btn.addEventListener('click', () => applyHome([n]));
     wrap.appendChild(btn);
   }
+  const allButton = document.getElementById('btnHomeAll');
+  if (allButton) allButton.addEventListener('click', () => applyHome(kJoints, true));
 }
 
 function buildAlignButtons() {
@@ -886,7 +858,7 @@ async function goHome(n) {
   moveTo(n, target);
 }
 
-async function applyHome(joints) {
+async function applyHome(joints, isFullArm) {
   const rows = [];
   for (const n of joints) {
     const j = (state.data && state.data.joints || []).find(x => x.n === n);
@@ -896,15 +868,23 @@ async function applyHome(joints) {
   const text = rows.map(r =>
     'J' + r.n + '：当前 ' + r.deg.toFixed(2) + '°　→　写完后显示 ' + r.base.toFixed(1) + '°'
   ).join('\n');
-  if (!confirm('把当前姿态定义成关节基准角（CAN 0x15，写 EEPROM）？\n\n' + text +
-               '\n\n前提：关节此刻必须已经摆在它的基准姿态上。\n' +
-               'J1 中轴线 0° · J2 压到限位 -75° · J3 大臂伸直朝上 180° · J4/J5/J6 中轴线 0°\n\n' +
+  const title = isFullArm
+    ? '把整臂此刻的姿态定义成六个关节的基准角（CAN 0x15，逐个写 EEPROM）？'
+    : '把当前姿态定义成关节基准角（CAN 0x15，写 EEPROM）？';
+  const pose = isFullArm
+    ? '整臂必须此刻就停在原点姿态：J1 0° · J2 -75° · J3 180° · J4/J5/J6 0°。\n' +
+      '只要有一个关节不在位，六个读数会一起错位，而且没法撤销。\n\n'
+    : '前提：关节此刻必须已经摆在它的基准姿态上。\n' +
+      'J1 中轴线 0° · J2 压到限位 -75° · J3 大臂伸直朝上 180° · J4/J5/J6 中轴线 0°\n\n';
+  if (!confirm(title + '\n\n' + text + '\n\n' + pose +
                '写完后面板读数会跳到上面的基准值，限位不变。\n' +
                '不动编码器标定表、不动电流、不动 PID，电机会保持不动。\n' +
                '摆错姿态点下去只能重新摆正再写一次。继续？')) return;
+  if (isFullArm && !confirm('最后确认：J1~J6 六个关节的零点会一起被覆盖，写进 EEPROM，没有撤销。\n\n' +
+                            '如果不是要整臂重定零，请点「取消」，改用逐个关节的按钮。')) return;
   try {
     await post('/api/home', { joints: joints });
-    toast('J' + joints.join(', J') + ' 零点已写入', 'ok');
+    toast(isFullArm ? '六个关节零点已写入' : ('J' + joints.join(', J') + ' 零点已写入'), 'ok');
     poll();
   } catch (err) {
     toast(String(err.message), 'err');
