@@ -9,6 +9,7 @@ Dummy V2 六轴机械臂的网页控制台。后端是一层跑在 Linux 上的 
 | `server.py` | HTTP 服务 + fibre 会话，端口 8770 |
 | `index.html` | 单页前端（关节卡片、参数、日志、3D 视图） |
 | `three.min.js` | three.js r160，本地托管，不依赖外网 |
+| `panel_model.bin` | 3D 镜像的网格数据（gzip 后的量化三角面，随页面从 `/model.bin` 拉取） |
 | `deploy.py` | 上传到目标机并重启服务 |
 | `restart_remote.py` | 只重启不传文件 |
 | `start.sh` | 目标机本地启动脚本 |
@@ -71,3 +72,5 @@ python deploy.py --coords   # 同时重置 panel_joints.json 的显示偏移
 **限位只有一处。** 面板走 `set_position_with_time`（电机圈数 + 电机 rev/s），绕过固件 `MoveJ` 的限位校验，所以 `limitsOf()` 返回的固件限位是唯一软限位，方向与减速比必须和固件 `dummy_robot.cpp` 的构造参数完全一致。
 
 **3D 视图。** 正向运动学照抄固件 `6dof_kinematic.cpp` 的 `SolveFK`：关节角入口为 `motor.angle + REST_POSE`，每轴 `Rz(q)·Rx(alpha)`，`alpha = [-90,0,90,-90,90,0]`。关节板方向参数改动后，`kFkSign` 需要跟着改。
+
+`kFkDhHome` 的后三项（J4/J5/J6）取值 `[-180, 180, -180]`，等于 `panel_model.bin` 网格烘焙时的姿态。这三项必须与模型一致：改错会让腕部整体绕轴翻 180°，表现成 J5/J6 反向、J4 与 J5 之间断开一截。前三项 `[0, -90, 90]` 对应设备 raw=0 的折叠姿态，不要动。

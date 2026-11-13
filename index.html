@@ -276,10 +276,18 @@
     display: flex; justify-content: space-between; gap: 6px;
     padding: 9px 13px; border-radius: 10px; font-size: 12px;
     background: rgba(10,13,19,.82); border: 1px solid var(--line);
+    pointer-events: none;
   }
   .mirror-hud i { font-style: normal; color: var(--dim2); margin-right: 6px; }
   .mirror-hud b { color: var(--text); font-weight: 600; }
-  .mirror-tip { position: absolute; right: 14px; top: 12px; font-size: 12px; color: var(--dim2); }
+  .mirror-tip { position: absolute; right: 14px; top: 12px; font-size: 12px; color: var(--dim2); pointer-events: none; }
+  .mirror-reset {
+    position: absolute; right: 12px; top: 30px;
+    font-size: 12px; color: var(--dim); letter-spacing: .3px;
+    padding: 4px 10px; border-radius: 8px; cursor: pointer;
+    background: rgba(10,13,19,.72); border: 1px solid var(--line2);
+  }
+  .mirror-reset:hover { color: var(--text); border-color: var(--accent); }
   .mirror-empty {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     color: var(--dim2); font-size: 14px;
@@ -458,7 +466,8 @@
         <span><i>Z</i><b id="mirrorZ">--</b></span>
         <span><i>离基座</i><b id="mirrorReach">--</b></span>
       </div>
-      <div class="mirror-tip">拖动旋转 · 滚轮缩放</div>
+      <div class="mirror-tip">拖动旋转 · 右键/Shift 拖动平移 · 滚轮缩放</div>
+      <button class="mirror-reset" id="mirrorReset" type="button">复位视角</button>
     </div>
   </section>
 </aside>
@@ -953,7 +962,7 @@ function render(data) {
   document.getElementById('btnGoHomeAll').disabled = !connected;
 
   renderKpis(data);
-  updateMirror(connected ? data.joints : null);
+  updateMirror(connected ? data.joints : null, !connected);
 
   for (const j of data.joints) {
     const ref = state.cards[j.n];
@@ -1088,7 +1097,7 @@ document.getElementById('btnResetCoords').addEventListener('click', async () => 
   catch (err) { toast(String(err.message), 'err'); }
 });
 const kFkInitPose = [0, -73, 180, 0, 0, 0];
-const kFkDhHome = [0, -90, 90, 0, 0, 0];
+const kFkDhHome = [0, -90, 90, -180, 180, -180];
 const kFkDhAlpha = [-90, 0, 90, -90, 90, 0];
 const kFkSign = [-1, 1, 1, 1, -1, 1];
 const kFkLink = [
@@ -1140,17 +1149,45 @@ function solveFk(rawDeg) {
   return points;
 }
 
+const kMirrorHome = { azimuth: 42, elevation: 15, radius: 0.92, focus: [0.03, 0, 0.26] };
+const kModelHome = [0, 0, 0, 0, 0, 0];
+
+const kModelUrl = '/model.bin';
+
+const kPartMaterial = {
+  '基座': 'plate', '基座底板': 'plate', '控制器外壳': 'shell',
+  '控制器内衬': 'plate', '控制器屏幕底板': 'plate',
+  'J1': 'arm', 'J2J3': 'arm', '外壳A': 'shell', '外壳B': 'shell',
+  'J4': 'arm', 'J4法兰盘': 'steel',
+  'J5A': 'arm', 'J5B': 'arm', 'J5法兰盘': 'steel', '外壳C': 'shell',
+  'J5轴': 'steel',
+  'J6': 'arm',
+};
+
+function partKind(name) {
+  const fixed = kPartMaterial[name];
+  if (fixed) return fixed;
+  if (name.startsWith('RED')) return 'reducer';
+  if (name.startsWith('MOT')) return 'motor';
+  return 'arm';
+}
+
 const mirror = {
   ready: false,
-  target: [0, 0, 0, 0, 0, 0],
-  current: [0, 0, 0, 0, 0, 0],
+  target: kModelHome.slice(),
+  current: kModelHome.slice(),
   nodes: [],
-  azimuth: 42,
-  elevation: 15,
-  radius: 0.72,
+  proxy: [],
+  model: null,
+  azimuth: kMirrorHome.azimuth,
+  elevation: kMirrorHome.elevation,
+  radius: kMirrorHome.radius,
+  spinAzimuth: 0,
+  spinElevation: 0,
   lastX: 0,
   lastY: 0,
   dragging: false,
+  panning: false,
   hudTick: 0,
 };
 
@@ -1283,17 +1320,22 @@ function initMirror() {
     baseGroup.add(bolt);
   }
   scene.add(baseGroup);
+  mirror.proxy.push(baseGroup);
 
   let parent = scene;
   for (let i = 0; i < 6; i++) {
     const node = new THREE.Object3D();
     parent.add(node);
-    node.add(makeHub(kHubRadius[i], kHubWidth[i]));
+    const hub = makeHub(kHubRadius[i], kHubWidth[i]);
+    node.add(hub);
+    mirror.proxy.push(hub);
 
     const link = kFkLink[i];
     const length = Math.hypot(link[0], link[1], link[2]);
     if (length > 0.004) {
-      node.add(makeArm(link, kArmHalfWidth[i] || kHubRadius[i] * 0.92, i === 0));
+      const arm = makeArm(link, kArmHalfWidth[i] || kHubRadius[i] * 0.92, i === 0);
+      node.add(arm);
+      mirror.proxy.push(arm);
     }
     mirror.nodes.push(node);
 
@@ -1321,15 +1363,17 @@ function initMirror() {
     flange.add(screw);
   }
   parent.add(flange);
+  mirror.proxy.push(flange);
 
   mirror.qz = new THREE.Quaternion();
   mirror.qx = new THREE.Quaternion();
   mirror.axisZ = new THREE.Vector3(0, 0, 1);
   mirror.axisX = new THREE.Vector3(1, 0, 0);
-  mirror.focus = new THREE.Vector3(0.01, 0, 0.155);
+  mirror.focus = new THREE.Vector3(kMirrorHome.focus[0], kMirrorHome.focus[1], kMirrorHome.focus[2]);
   mirror.renderer = renderer;
   mirror.scene = scene;
   mirror.camera = camera;
+  mirror.armMaterial = matArm;
   mirror.ready = true;
 
   bindMirrorPointer(canvas);
@@ -1337,6 +1381,78 @@ function initMirror() {
   refreshMirrorHud();
   window.addEventListener('resize', resizeMirror);
   requestAnimationFrame(tickMirror);
+  loadArmModel();
+}
+
+function armMaterial(kind, armBase) {
+  if (kind === 'plate') return new THREE.MeshStandardMaterial({ flatShading: true, side: THREE.DoubleSide, color: 0x222b3a, metalness: 0.55, roughness: 0.58 });
+  if (kind === 'shell') return new THREE.MeshStandardMaterial({ flatShading: true, side: THREE.DoubleSide, color: 0x3d4a60, metalness: 0.52, roughness: 0.46 });
+  if (kind === 'steel') return new THREE.MeshStandardMaterial({ flatShading: true, side: THREE.DoubleSide, color: 0xcfdcee, metalness: 0.82, roughness: 0.3 });
+  if (kind === 'reducer') return new THREE.MeshStandardMaterial({ flatShading: true, side: THREE.DoubleSide, color: 0x9fb0c6, metalness: 0.78, roughness: 0.36 });
+  if (kind === 'motor') return new THREE.MeshStandardMaterial({ flatShading: true, side: THREE.DoubleSide, color: 0x161a20, metalness: 0.42, roughness: 0.62 });
+  const material = armBase.clone();
+  material.flatShading = true;
+  material.side = THREE.DoubleSide;
+  material.needsUpdate = true;
+  return material;
+}
+
+function attachArmModel(buffer, armBase) {
+  const view = new DataView(buffer);
+  const head = new Uint8Array(buffer, 0, 5);
+  if (String.fromCharCode(head[0], head[1], head[2], head[3], head[4]) !== 'DARM1') return false;
+  let offset = 5;
+  const blockCount = view.getUint16(offset, true); offset += 2;
+  const decoder = new TextDecoder();
+  const root = new THREE.Group();
+  const materials = {};
+  for (let b = 0; b < blockCount; b++) {
+    const nameLength = view.getUint8(offset); offset += 1;
+    const name = decoder.decode(new Uint8Array(buffer, offset, nameLength)); offset += nameLength;
+    const nodeIndex = view.getInt8(offset); offset += 1;
+    const vertexCount = view.getUint32(offset, true); offset += 4;
+    const indexCount = view.getUint32(offset, true); offset += 4;
+
+    const positions = new Float32Array(vertexCount * 3);
+    for (let i = 0; i < vertexCount * 3; i++) {
+      positions[i] = view.getInt16(offset, true) * 1e-4;
+      offset += 2;
+    }
+    const indices = new Uint16Array(indexCount);
+    for (let i = 0; i < indexCount; i++) {
+      indices[i] = view.getUint16(offset, true);
+      offset += 2;
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    geometry.computeVertexNormals();
+
+    const kind = partKind(name);
+    if (!materials[kind]) materials[kind] = armMaterial(kind, armBase);
+    const mesh = new THREE.Mesh(geometry, materials[kind]);
+    mesh.frustumCulled = false;
+    (nodeIndex >= 0 ? mirror.nodes[nodeIndex] : root).add(mesh);
+  }
+  mirror.scene.add(root);
+  mirror.model = root;
+  for (const proxy of mirror.proxy) proxy.visible = false;
+  return true;
+}
+
+async function loadArmModel() {
+  try {
+    const response = await fetch(kModelUrl, { cache: 'no-store' });
+    if (!response.ok) return;
+    const packed = await response.arrayBuffer();
+    const inflated = await new Response(
+      new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'))
+    ).arrayBuffer();
+    attachArmModel(inflated, mirror.armMaterial);
+  } catch (err) {
+    console.warn('arm model skipped:', err.message);
+  }
 }
 
 function resizeMirror() {
@@ -1349,30 +1465,64 @@ function resizeMirror() {
   mirror.camera.updateProjectionMatrix();
 }
 
+function panMirrorFocus(dx, dy) {
+  const right = new THREE.Vector3().setFromMatrixColumn(mirror.camera.matrixWorld, 0);
+  const up = new THREE.Vector3().setFromMatrixColumn(mirror.camera.matrixWorld, 1);
+  const step = mirror.radius * 0.0016;
+  mirror.focus.addScaledVector(right, -dx * step);
+  mirror.focus.addScaledVector(up, dy * step);
+}
+
+function resetMirrorView() {
+  mirror.azimuth = kMirrorHome.azimuth;
+  mirror.elevation = kMirrorHome.elevation;
+  mirror.radius = kMirrorHome.radius;
+  mirror.spinAzimuth = 0;
+  mirror.spinElevation = 0;
+  mirror.focus.set(kMirrorHome.focus[0], kMirrorHome.focus[1], kMirrorHome.focus[2]);
+}
+
 function bindMirrorPointer(canvas) {
+  const kOrbitSpeed = 0.42;
+  canvas.addEventListener('contextmenu', event => event.preventDefault());
   canvas.addEventListener('pointerdown', event => {
     mirror.dragging = true;
+    mirror.panning = event.button === 2 || event.button === 1 || event.shiftKey;
+    mirror.spinAzimuth = 0;
+    mirror.spinElevation = 0;
     mirror.lastX = event.clientX;
     mirror.lastY = event.clientY;
     canvas.setPointerCapture(event.pointerId);
   });
   canvas.addEventListener('pointermove', event => {
     if (!mirror.dragging) return;
-    mirror.azimuth -= (event.clientX - mirror.lastX) * 0.42;
-    mirror.elevation = Math.max(-82, Math.min(86, mirror.elevation + (event.clientY - mirror.lastY) * 0.32));
+    const dx = event.clientX - mirror.lastX;
+    const dy = event.clientY - mirror.lastY;
     mirror.lastX = event.clientX;
     mirror.lastY = event.clientY;
+    if (mirror.panning) {
+      panMirrorFocus(dx, dy);
+      return;
+    }
+    mirror.spinAzimuth = -dx * kOrbitSpeed;
+    mirror.spinElevation = dy * kOrbitSpeed * 0.78;
+    mirror.azimuth += mirror.spinAzimuth;
+    mirror.elevation = Math.max(-88, Math.min(88, mirror.elevation + mirror.spinElevation));
   });
   const release = event => {
     mirror.dragging = false;
+    mirror.panning = false;
     if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
   };
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
-    mirror.radius = Math.max(0.38, Math.min(2.4, mirror.radius * (event.deltaY > 0 ? 1.09 : 0.92)));
+    mirror.radius = Math.max(0.18, Math.min(2.6, mirror.radius * Math.pow(1.0016, event.deltaY)));
   }, { passive: false });
+  canvas.addEventListener('dblclick', resetMirrorView);
+  const resetButton = document.getElementById('mirrorReset');
+  if (resetButton) resetButton.addEventListener('click', resetMirrorView);
 }
 
 function tickMirror() {
@@ -1383,6 +1533,17 @@ function tickMirror() {
     mirror.qz.setFromAxisAngle(mirror.axisZ, fkJointAngle(mirror.current[i], i) * Math.PI / 180);
     mirror.qx.setFromAxisAngle(mirror.axisX, kFkDhAlpha[i] * Math.PI / 180);
     mirror.nodes[i].quaternion.copy(mirror.qz).multiply(mirror.qx);
+  }
+  if (!mirror.dragging) {
+    if (Math.abs(mirror.spinAzimuth) > 0.03 || Math.abs(mirror.spinElevation) > 0.03) {
+      mirror.azimuth += mirror.spinAzimuth;
+      mirror.elevation = Math.max(-88, Math.min(88, mirror.elevation + mirror.spinElevation));
+      mirror.spinAzimuth *= 0.86;
+      mirror.spinElevation *= 0.86;
+    } else {
+      mirror.spinAzimuth = 0;
+      mirror.spinElevation = 0;
+    }
   }
   const azimuth = mirror.azimuth * Math.PI / 180;
   const elevation = mirror.elevation * Math.PI / 180;
@@ -1405,8 +1566,13 @@ function refreshMirrorHud() {
     (Math.hypot(tcp[0], tcp[1], tcp[2]) * 1000).toFixed(0) + ' mm';
 }
 
-function updateMirror(joints) {
-  if (!mirror.ready || !joints) return;
+function updateMirror(joints, offline) {
+  if (!mirror.ready) return;
+  if (offline) {
+    for (let i = 0; i < 6; i++) mirror.target[i] = kModelHome[i];
+    return;
+  }
+  if (!joints) return;
   for (const joint of joints) {
     if (joint.n >= 1 && joint.n <= 6 && isFinite(joint.raw)) mirror.target[joint.n - 1] = joint.raw;
   }

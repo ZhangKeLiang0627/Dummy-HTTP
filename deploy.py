@@ -54,7 +54,7 @@ def main():
     client.connect(HOST, username=USER, password=PASSWORD, timeout=15)
 
     sftp = client.open_sftp()
-    for name in ('server.py', 'index.html', 'three.min.js'):
+    for name in ('server.py', 'index.html', 'three.min.js', 'panel_model.bin'):
         with open(os.path.join(LOCAL, name), 'rb') as handle:
             payload = handle.read()
         with sftp.open(REMOTE_DIR + '/' + name, 'wb') as handle:

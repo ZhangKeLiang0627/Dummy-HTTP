@@ -610,6 +610,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/three.min.js':
             self.sendFile(os.path.join(kHomeDir, 'three.min.js'), 'application/javascript; charset=utf-8')
             return
+        if path == '/model.bin':
+            self.sendFile(os.path.join(kHomeDir, 'panel_model.bin'), 'application/octet-stream')
+            return
         self.sendJson(dict(ok=False, error='not found'), 404)
 
     def do_POST(self):
