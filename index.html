@@ -383,7 +383,7 @@
   <span class="badge"><span class="dot" id="statusDot"></span><span id="statusText">未连接</span></span>
   <span class="badge mono" id="serialText">--</span>
   <span class="spacer"></span>
-  <button id="btnGoHomeAll" class="home">全部回原点</button>
+  <button id="btnGoHomeAll" class="home">全部回零点</button>
   <button id="btnEnable">全部使能</button>
   <button id="btnDisable" class="danger">全部失能</button>
   <button id="btnReconnect">重新连接</button>
@@ -412,6 +412,10 @@
       限位保持固件写死的物理范围不变。摆错姿态点下去，读数和物理位置就会错位，只能重新摆正再写一次。
     </p>
     <p class="hint">
+      卡片上的「回零点」和目标里的基准角<b>就是同一个角</b>：写零点时把当前姿态定义成多少，
+      之后点「回零点」就回到多少。
+    </p>
+    <p class="hint">
       六个关节的基准姿态各不相同：
       <b>J1</b> 中轴线（0°）· <b>J2</b> 压到限位那一端（-75°）· <b>J3</b> 大臂伸直朝上（180°）·
       <b>J4 / J5 / J6</b> 中轴线（0°）。
@@ -422,16 +426,8 @@
       <span class="hint" style="margin:0">一次写完 J1~J6。整臂此刻必须就停在原点姿态，否则六个读数会一起错位。</span>
     </div>
     <div class="row" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)">
-      <span class="hint" style="margin:0;width:100%">
-        <b>读数对不上又不想写 EEPROM</b>：用手把关节摆到它的基准姿态，
-        点对应的「标记为 L 位」，面板把此刻读数当作基准角反推显示偏移。
-        <b>只改面板显示，不发运动指令，电机动都不动。</b>
-      </span>
-    </div>
-    <div class="row" id="alignRow"></div>
-    <div class="row" style="margin-top:12px">
       <button id="btnResetCoords" class="small danger">清零显示偏移</button>
-      <span class="hint" style="margin:0">清零后显示的就是固件原始读数；如果某个关节读数跑到限位外，说明它的编码器零点被改过。</span>
+      <span class="hint" style="margin:0">把面板显示偏移清零，回到固件原始读数。只改显示，不向设备发任何指令。</span>
     </div>
   </div>
 </section>
@@ -601,7 +597,7 @@ function buildCards() {
         </div>
         <div class="acts">
           <button data-toggleen>失能</button>
-          <button class="home" data-gohome>回 L 位</button>
+          <button class="home" data-gohome>回零点</button>
         </div>
         <div class="off-note" data-offnote style="display:none">已失能 · 位置环不工作，可以用手摆位。转动之后失能标记会自动清除，按钮回到「失能」。</div>
         <div class="guard-note" data-guardnote style="display:none"></div>
@@ -673,39 +669,6 @@ function buildHomeButtons() {
   if (allButton) allButton.addEventListener('click', () => applyHome(kJoints, true));
 }
 
-function buildAlignButtons() {
-  const wrap = document.getElementById('alignRow');
-  for (const n of kJoints) {
-    const btn = document.createElement('button');
-    btn.className = 'small';
-    btn.textContent = 'J' + n + ' 标记为 L 位';
-    btn.addEventListener('click', () => alignToRest([n]));
-    wrap.appendChild(btn);
-  }
-}
-
-async function alignToRest(joints) {
-  const rows = [];
-  for (const n of joints) {
-    const j = (state.data && state.data.joints || []).find(x => x.n === n);
-    if (!j || j.deg === null) { toast('还没读到 J' + n + ' 的角度', 'err'); return; }
-    rows.push({ n, raw: j.raw, rest: j.homeDeg });
-  }
-  const text = rows.map(r =>
-    'J' + r.n + '：固件读数 ' + r.raw.toFixed(2) + '，把这里当作 L 位 ' + r.rest.toFixed(1) + ' deg'
-  ).join('\n');
-  if (!confirm('把当前位置标记为该关节的 L 位？\n\n' + text +
-               '\n\n只改面板显示偏移，不写 EEPROM、不发运动指令，电机动都不动。\n' +
-               '前提是你已经用手把这个关节摆到了物理 L 位姿态。')) return;
-  try {
-    const data = await post('/api/alignrest', { joints: joints });
-    toast('J' + joints.join(', J') + ' 已按 L 位对齐', 'ok');
-    render(data);
-  } catch (err) {
-    toast(String(err.message), 'err');
-  }
-}
-
 function buildForbidList(list) {
   const wrap = document.getElementById('forbidList');
   if (wrap.dataset.built === '1' || !list) return;
@@ -728,7 +691,7 @@ function j3HomeBlocked(target) {
   if (!j4 || j4.deg === null) return null;
   if (Math.abs(j4.deg - j4.homeDeg) <= 0.5) return null;
   return 'J4 现在 ' + j4.deg.toFixed(1) + '°，不在原点。J3 收到 ' + target.toFixed(1) +
-    '° 会压到它，先让 J4 回 ' + j4.homeDeg.toFixed(0) + '°（或直接点「全部回原点」按顺序走）。';
+    '° 会压到它，先让 J4 回 ' + j4.homeDeg.toFixed(0) + '°（或直接点「全部回零点」按顺序走）。';
 }
 
 async function moveTo(n, deg) {
@@ -823,20 +786,20 @@ async function goHomeAll() {
         : '\n\nJ4 不在原点：先让 J4 回 ' + j4.homeDeg.toFixed(0) + '°，等它到位再收 J3。\n' +
           'J4 没到位就不会收 J3，J3 停在当前张开位置。')
     : '\n\nJ4 已经在原点，六个关节同时开动。';
-  if (!confirm('全部关节回到原点（各自的 L 位）？\n\n' + lines + plan +
+  if (!confirm('六个关节全部回零点？\n\n' + lines + plan +
                '\n\n整个过程按 10 deg/s 走，界面会卡住几秒（服务端持锁等关节到位），属正常。\n' +
                '这是纯运动指令：不写零点、不写 EEPROM、不动电流和 PID。继续？')) return;
   const btn = document.getElementById('btnGoHomeAll');
   const label = btn.textContent;
   btn.disabled = true;
-  btn.textContent = '回原点中…';
+  btn.textContent = '回零点中…';
   toast(staged
-    ? (j4NeedsOpen ? '回原点：J3 先让开，再让 J4 归零，最后收 J3' : '回原点：先让 J4 归零，再收 J3')
-    : '全部回原点中…', 'ok', 30000);
+    ? (j4NeedsOpen ? '回零点：J3 先让开，再让 J4 归零，最后收 J3' : '回零点：先让 J4 归零，再收 J3')
+    : '全部回零点中…', 'ok', 30000);
   try {
     const data = await post('/api/homeall', {});
     const skipped = (data.skipped || []);
-    toast((skipped.length ? '已回原点，跳过 J' + skipped.join(', J') + '（失能）' : '已回原点') +
+    toast((skipped.length ? '已回零点，跳过 J' + skipped.join(', J') + '（失能）' : '已回零点') +
           (staged ? '，J4 已归零后 J3 才收回' : ''), 'ok');
     render(data);
   } catch (err) {
@@ -852,8 +815,8 @@ async function goHome(n) {
   const j = (state.data && state.data.joints || []).find(x => x.n === n);
   if (!j) return;
   const target = Math.max(j.lo, Math.min(j.hi, j.homeDeg));
-  if (!confirm('把 J' + n + ' 开到 L 位（' + target.toFixed(2) + ' deg）？\n\n' +
-               '这是固件定义的 rest 位姿，落在当前限位 [' + j.lo.toFixed(1) + ', ' + j.hi.toFixed(1) + '] 之内，' +
+  if (!confirm('把 J' + n + ' 转到零点（' + target.toFixed(2) + ' deg）？\n\n' +
+               '这就是写零点时定义的那个基准角，落在当前限位 [' + j.lo.toFixed(1) + ', ' + j.hi.toFixed(1) + '] 之内，' +
                '用来把超限的关节拉回可动范围。')) return;
   moveTo(n, target);
 }
@@ -1030,7 +993,7 @@ function render(data) {
     ref.toggleen.textContent = j.enabled ? '失能' : '使能';
     ref.toggleen.className = j.enabled ? 'danger' : 'home';
 
-    ref.over.textContent = over ? ('超出限位 ' + j.over.toFixed(2) + ' deg，点「回 L 位」拉回可动范围') : '';
+    ref.over.textContent = over ? ('超出限位 ' + j.over.toFixed(2) + ' deg，点「回零点」拉回可动范围') : '';
     ref.over.style.display = over ? '' : 'none';
     ref.offnote.style.display = j.enabled ? 'none' : '';
     if (j.n === 4 && state.data && state.data.j4Clear === false) {
@@ -1039,7 +1002,7 @@ function render(data) {
       ref.guardnote.textContent = 'J3 只离开原点 ' + (gap === null || gap === undefined ? '--' : gap.toFixed(1)) +
         '°，上下两臂还贴在一起，此时转 J4 超过 ±10° 就会撞到下面的臂。' +
         '要转 J4 先把 J3 打开到 ' + Math.round(state.data.j3GuardLimit) + '° 以下。' +
-        '「全部回原点」会先把 J3 开到 ' + Math.round(state.data.j4OpenDeg) + '° 让开，再让 J4 回零，最后才收 J3。';
+        '「全部回零点」会先把 J3 开到 ' + Math.round(state.data.j4OpenDeg) + '° 让开，再让 J4 回零，最后才收 J3。';
     } else {
       ref.guardnote.style.display = 'none';
     }
@@ -2040,7 +2003,6 @@ function refreshMirrorFromJoints(joints) {
 buildCards();
 buildParamJoints();
 buildHomeButtons();
-buildAlignButtons();
 initSplitter();
 initMirror();
 poll();

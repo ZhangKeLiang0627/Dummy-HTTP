@@ -367,7 +367,7 @@ class RobotSession:
                 if abs(j4Deg - kJointDefaults[4]['rest']) > kJ4MoveEpsilonDeg:
                     raise RuntimeError(
                         'J3 不能收到 %.2f deg：J4 现在 %.2f deg 不在原点，J3 收回去会直接压到它。'
-                        '先把 J4 转回 %.0f deg，或者直接点「全部回原点」让面板按 让开 J3 -> J4 回零 -> 收 J3 的顺序走。'
+                        '先把 J4 转回 %.0f deg，或者直接点「全部回零点」让面板按 让开 J3 -> J4 回零 -> 收 J3 的顺序走。'
                         % (j3Target, j4Deg, kJointDefaults[4]['rest']))
             for n, target, speedDeg in plan:
                 motorSpeed = max(kMinMotorSpeed,
@@ -420,7 +420,7 @@ class RobotSession:
             if j4OffRest and not j4Moving and j3Moving:
                 raise RuntimeError(
                     'J4 停在 %.2f deg（不在原点）且已失能：J3 一收回去就撞在它上面。'
-                    '先给 J4 使能再点「全部回原点」，或者手动把 J4 摆回 %.0f deg。'
+                    '先给 J4 使能再点「全部回零点」，或者手动把 J4 摆回 %.0f deg。'
                     % (j4Deg, kJointDefaults[4]['rest']))
             j4Staged = j4OffRest and j4Moving and j3Moving
             moved = []
@@ -433,34 +433,34 @@ class RobotSession:
                 if self.j3GapDeg(j3Deg) < kJ4GuardGapDeg:
                     openDeg = kJointDefaults[3]['rest'] - kJ4GuardGapDeg - kHomeOpenMarginDeg
                     moved.append(self.driveJointTo(3, openDeg))
-                    self.log('回原点 1/3 · J3 先让开：%.2f -> %.2f deg（离原点 %.0f deg），'
+                    self.log('回零点 1/3 · J3 先让开：%.2f -> %.2f deg（离原点 %.0f deg），'
                              '给 J4 腾出转动空间' % (j3Deg, openDeg, kJ4GuardGapDeg + kHomeOpenMarginDeg))
                     if not self.waitJointDeg(3, openDeg, kJointHomeSpeedDeg):
                         raise RuntimeError('J3 没开到 %.2f deg（现在 %.2f deg），已停住不再动，'
                                            'J4 也没有转，不会干涉。再点一次或手动把 J3 打开。'
                                            % (openDeg, self.degOf(3, self.anglesRaw[3])))
                 moved.append(self.driveJointTo(4, self.restTargetOf(4)))
-                self.log('回原点 2/3 · J4 回原点：%.2f -> %.2f deg（J3 保持张开）'
+                self.log('回零点 2/3 · J4 回零点：%.2f -> %.2f deg（J3 保持张开）'
                          % (j4Deg, self.restTargetOf(4)))
                 if not self.waitJointDeg(4, self.restTargetOf(4), kJointHomeSpeedDeg):
                     raise RuntimeError('J4 停在 %.2f deg 没回到原点，J3 就停在 %.2f deg 不收回去，'
-                                       '避免压到 J4。手动帮 J4 一把（或调大它的电流限幅）后再点一次「全部回原点」。'
+                                       '避免压到 J4。手动帮 J4 一把（或调大它的电流限幅）后再点一次「全部回零点」。'
                                        % (self.degOf(4, self.anglesRaw[4]), self.degOf(3, self.anglesRaw[3])))
                 moved.append(self.driveJointTo(3, self.restTargetOf(3)))
-                self.log('回原点 3/3 · J4 已到原点，J3 收回 %.2f deg' % self.restTargetOf(3))
+                self.log('回零点 3/3 · J4 已到原点，J3 收回 %.2f deg' % self.restTargetOf(3))
                 if not self.waitJointDeg(3, self.restTargetOf(3), kJointHomeSpeedDeg):
                     self.log('注意：J3 停在 %.2f deg，没收到 %.2f deg（多半是重力矩不够），'
-                             '再点一次回原点或手动帮它一把'
+                             '再点一次回零点或手动帮它一把'
                              % (self.degOf(3, self.anglesRaw[3]), self.restTargetOf(3)))
             else:
                 for n in (3, 4):
                     if n in skipped:
                         continue
                     moved.append(self.driveJointTo(n, self.restTargetOf(n)))
-        self.log('全部回原点（%d 个关节，%.0f deg/s）: %s'
+        self.log('全部回零点（%d 个关节，%.0f deg/s）: %s'
                  % (len(moved), kJointHomeSpeedDeg, '; '.join(moved)))
         if skipped:
-            self.log('回原点跳过已失能关节: %s' % ', '.join('J%d' % n for n in skipped))
+            self.log('回零点跳过已失能关节: %s' % ', '.join('J%d' % n for n in skipped))
         return dict(moved=moved, skipped=skipped)
 
     def homeJoints(self, joints):
@@ -488,26 +488,6 @@ class RobotSession:
             saveJointState(self.jointState)
         for line in results:
             self.log(line)
-        return results
-
-    def alignToRest(self, joints):
-        results = []
-        with self.lock:
-            if self.status != 'connected':
-                raise RuntimeError('device not connected')
-            for n in joints:
-                if n not in kJointStatic:
-                    raise RuntimeError('joint %s not found' % n)
-                rest = kJointDefaults[n]['rest']
-                raw = self.anglesRaw[n]
-                self.jointState[n]['offset'] = rest - raw
-                lo, hi = self.limitsOf(n)
-                results.append('J%d 当前固件读数 %.2f 标记为 L 位 %.2f，显示偏移 %.2f，限位仍为 [%.1f, %.1f]'
-                               % (n, raw, rest, self.jointState[n]['offset'], lo, hi))
-            saveJointState(self.jointState)
-        for line in results:
-            self.log(line)
-        self.refreshAngles()
         return results
 
     def resetCoords(self):
@@ -637,10 +617,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.sendJson(dict(ok=True, moved=outcome['moved'], skipped=outcome['skipped'],
                                    message='; '.join(outcome['moved']),
                                    **session.snapshot()))
-                return
-            elif path == '/api/alignrest':
-                results = session.alignToRest([int(x) for x in payload.get('joints', [])])
-                self.sendJson(dict(ok=True, message='; '.join(results), **session.snapshot()))
                 return
             elif path == '/api/resetcoords':
                 session.resetCoords()
