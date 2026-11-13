@@ -237,8 +237,30 @@
                border-radius: 8px; padding: 8px 12px; }
   .off-note { font-size: 13px; color: #fcd34d; background: #241a08; border: 1px solid #7c5c14;
               border-radius: 8px; padding: 8px 12px; line-height: 1.5; }
-  .guard-note { font-size: 13px; color: #fdba74; background: #2a1708; border: 1px solid #9a4a12;
-                border-radius: 8px; padding: 8px 12px; line-height: 1.5; }
+  .guard-help {
+    width: 21px; height: 21px; flex: 0 0 21px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 50%; border: 1px solid var(--line2);
+    font-size: 12px; font-weight: 700; line-height: 1; color: var(--dim2);
+    cursor: help; user-select: none; outline: none;
+    transition: color .15s ease, border-color .15s ease, background .15s ease;
+  }
+  .guard-help:hover, .guard-help:focus-visible {
+    color: var(--text); border-color: var(--accent); background: rgba(59,130,246,.14);
+  }
+  .guard-help.warn { color: #fdba74; border-color: #9a4a12; background: #2a1708; }
+  .guard-help.warn:hover, .guard-help.warn:focus-visible { color: #fed7aa; border-color: #d97706; }
+
+  .tip-layer {
+    position: fixed; z-index: 90; max-width: 320px;
+    padding: 10px 13px; border-radius: 10px;
+    background: #0c1018; border: 1px solid var(--line2);
+    color: var(--text); font-size: 12px; line-height: 1.7; white-space: pre-line;
+    box-shadow: 0 12px 30px rgba(0,0,0,.6);
+    pointer-events: none; opacity: 0; transform: translateY(-5px);
+    transition: opacity .13s ease, transform .13s ease;
+  }
+  .tip-layer.show { opacity: 1; transform: translateY(0); }
 
   section { margin-top: 30px; }
   section > h2 {
@@ -554,6 +576,49 @@ async function post(path, body) {
   return data;
 }
 
+let tipLayerEl = null;
+let tipAnchor = null;
+
+function tipLayer() {
+  if (!tipLayerEl) {
+    tipLayerEl = document.createElement('div');
+    tipLayerEl.className = 'tip-layer';
+    document.body.appendChild(tipLayerEl);
+  }
+  return tipLayerEl;
+}
+
+function placeTip(anchor, tip) {
+  const rect = anchor.getBoundingClientRect();
+  const box = tip.getBoundingClientRect();
+  const margin = 12;
+  let left = rect.right - box.width;
+  left = Math.max(margin, Math.min(left, window.innerWidth - box.width - margin));
+  let top = rect.bottom + 9;
+  if (top + box.height > window.innerHeight - margin) top = rect.top - box.height - 9;
+  tip.style.left = left + 'px';
+  tip.style.top = Math.max(margin, top) + 'px';
+}
+
+function showTip(anchor, text) {
+  if (!text) return;
+  const tip = tipLayer();
+  tipAnchor = anchor;
+  tip.textContent = text;
+  tip.classList.add('show');
+  placeTip(anchor, tip);
+}
+
+function hideTip() {
+  tipAnchor = null;
+  if (tipLayerEl) tipLayerEl.classList.remove('show');
+}
+
+window.addEventListener('scroll', () => {
+  if (tipAnchor && tipLayerEl) placeTip(tipAnchor, tipLayerEl);
+}, true);
+window.addEventListener('resize', hideTip);
+
 function buildCards() {
   const wrap = document.getElementById('cards');
   for (const n of kJoints) {
@@ -566,6 +631,8 @@ function buildCards() {
         <span class="tags">
           <span class="tag" data-tagen></span>
           <span class="tag over" data-tagover style="display:none">超限</span>
+          <span class="guard-help" data-guardhelp style="display:none" tabindex="0"
+                role="button" aria-label="J4 与 J3 的干涉规则">?</span>
         </span>
       </div>
       <div class="card-body">
@@ -600,7 +667,6 @@ function buildCards() {
           <button class="home" data-gohome>回零点</button>
         </div>
         <div class="off-note" data-offnote style="display:none">已失能 · 位置环不工作，可以用手摆位。转动之后失能标记会自动清除，按钮回到「失能」。</div>
-        <div class="guard-note" data-guardnote style="display:none"></div>
         <div class="over-note" data-over style="display:none"></div>
       </div>
     `;
@@ -613,7 +679,7 @@ function buildCards() {
       home: '[data-home]', range: '[data-range]', rangeval: '[data-rangeval]',
       target: '[data-target]', go: '[data-go]', gohome: '[data-gohome]',
       over: '[data-over]', offnote: '[data-offnote]',
-      guardnote: '[data-guardnote]', toggleen: '[data-toggleen]',
+      guardhelp: '[data-guardhelp]', toggleen: '[data-toggleen]',
     };
     for (const key of Object.keys(map)) ref[key] = card.querySelector(map[key]);
     ref.card = card;
@@ -626,6 +692,13 @@ function buildCards() {
     ref.nudges.forEach(btn => btn.addEventListener('click', () => nudge(n, parseFloat(btn.dataset.nudge))));
     ref.gohome.addEventListener('click', () => goHome(n));
     ref.toggleen.addEventListener('click', () => toggleEnable(n));
+
+    if (n === 4) {
+      ref.guardhelp.addEventListener('mouseenter', () => showTip(ref.guardhelp, ref.guardtip));
+      ref.guardhelp.addEventListener('mouseleave', hideTip);
+      ref.guardhelp.addEventListener('focus', () => showTip(ref.guardhelp, ref.guardtip));
+      ref.guardhelp.addEventListener('blur', hideTip);
+    }
 
     ref.range.addEventListener('pointerdown', () => state.dragging.add(n));
     ref.range.addEventListener('input', () => {
@@ -996,15 +1069,22 @@ function render(data) {
     ref.over.textContent = over ? ('超出限位 ' + j.over.toFixed(2) + ' deg，点「回零点」拉回可动范围') : '';
     ref.over.style.display = over ? '' : 'none';
     ref.offnote.style.display = j.enabled ? 'none' : '';
-    if (j.n === 4 && state.data && state.data.j4Clear === false) {
-      const gap = state.data.j3Gap;
-      ref.guardnote.style.display = '';
-      ref.guardnote.textContent = 'J3 只离开原点 ' + (gap === null || gap === undefined ? '--' : gap.toFixed(1)) +
-        '°，上下两臂还贴在一起，此时转 J4 超过 ±10° 就会撞到下面的臂。' +
-        '要转 J4 先把 J3 打开到 ' + Math.round(state.data.j3GuardLimit) + '° 以下。' +
-        '「全部回零点」会先把 J3 开到 ' + Math.round(state.data.j4OpenDeg) + '° 让开，再让 J4 回零，最后才收 J3。';
+    if (j.n === 4) {
+      const gap = state.data ? state.data.j3Gap : null;
+      const guardLimit = Math.round((state.data && state.data.j3GuardLimit) || 165);
+      const openDeg = Math.round((state.data && state.data.j4OpenDeg) || 155);
+      const armed = !!(state.data && state.data.j4Clear === false && gap !== null && gap !== undefined);
+      ref.guardhelp.style.display = '';
+      ref.guardhelp.classList.toggle('warn', armed);
+      ref.guardtip = (armed
+          ? 'J3 只离开原点 ' + (gap === null || gap === undefined ? '--' : gap.toFixed(1)) +
+            '°，上下两臂还贴在一起，此时转 J4 超过 ±10° 就会撞到下面的臂。\n\n'
+          : '')
+        + '要转 J4 先把 J3 打开到 ' + guardLimit + '° 以下。'
+        + '「全部回零点」会先把 J3 开到 ' + openDeg + '° 让开，再让 J4 回零，最后才收 J3。';
+      if (tipAnchor === ref.guardhelp) showTip(ref.guardhelp, ref.guardtip);
     } else {
-      ref.guardnote.style.display = 'none';
+      ref.guardhelp.style.display = 'none';
     }
 
     ref.zone.style.left = '0%';
