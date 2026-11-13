@@ -288,6 +288,29 @@
     background: rgba(10,13,19,.72); border: 1px solid var(--line2);
   }
   .mirror-reset:hover { color: var(--text); border-color: var(--accent); }
+  .mirror-teach {
+    position: absolute; left: 12px; bottom: 12px;
+    font-size: 12px; letter-spacing: .3px; color: var(--dim);
+    padding: 6px 12px; border-radius: 9px; cursor: pointer;
+    background: rgba(10,13,19,.78); border: 1px solid var(--line2);
+    display: flex; align-items: center; gap: 7px;
+  }
+  .mirror-teach::before {
+    content: ''; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--dim2); transition: background .15s;
+  }
+  .mirror-teach:hover { color: var(--text); border-color: var(--accent); }
+  .mirror-teach.on { color: var(--text); border-color: #3b82f6; background: rgba(24,45,84,.86); }
+  .mirror-teach.on::before { background: #3b82f6; box-shadow: 0 0 8px #3b82f6; }
+  .mirror-teach:disabled { opacity: .45; cursor: not-allowed; }
+  .teach-hud {
+    position: absolute; left: 50%; top: 12px; transform: translateX(-50%);
+    font-size: 12px; padding: 5px 12px; border-radius: 8px;
+    background: rgba(12,20,34,.9); border: 1px solid #2c56a0;
+    color: #9dc0f5; pointer-events: none; display: none; white-space: nowrap;
+  }
+  .teach-hud.show { display: block; }
+  .teach-hud b { color: #e2eeff; font-weight: 600; }
   .mirror-empty {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     color: var(--dim2); font-size: 14px;
@@ -468,6 +491,8 @@
       </div>
       <div class="mirror-tip">拖动旋转 · 右键/Shift 拖动平移 · 滚轮缩放</div>
       <button class="mirror-reset" id="mirrorReset" type="button">复位视角</button>
+      <button class="mirror-teach" id="teachToggle" type="button">拖动试教</button>
+      <div class="teach-hud" id="teachHud"></div>
     </div>
   </section>
 </aside>
@@ -960,6 +985,8 @@ function render(data) {
   document.getElementById('btnEnable').disabled = !connected;
   document.getElementById('btnDisable').disabled = !connected;
   document.getElementById('btnGoHomeAll').disabled = !connected;
+  const teachButton = document.getElementById('teachToggle');
+  if (teachButton) teachButton.disabled = !connected;
 
   renderKpis(data);
   updateMirror(connected ? data.joints : null, !connected);
@@ -1191,6 +1218,266 @@ const mirror = {
   hudTick: 0,
 };
 
+const kTeachSpeedDeg = 120;
+const kTeachFlushMs = 90;
+const kTeachHoldMs = 2500;
+const kTeachRingRadius = [0.052, 0.044, 0.040, 0.042, 0.032, 0.030];
+const kTeachRingLift = [0.098, 0, 0, 0, 0, 0];
+const kTeachRingColor = [0x3b82f6, 0x3b82f6, 0x3b82f6, 0x3b82f6, 0x22d3ee, 0xf59e0b];
+const kTeachRingIdle = 0.13;
+const kTeachRingActive = 0.9;
+
+const teach = {
+  enabled: false,
+  rings: [],
+  joint: -1,
+  center: null,
+  axis: null,
+  plane: null,
+  u: null,
+  v: null,
+  startAngle: 0,
+  startRaw: 0,
+  pending: new Set(),
+  timer: 0,
+  busy: false,
+  holdJoint: -1,
+  holdUntil: 0,
+  lastError: '',
+  lastErrorAt: 0,
+  raycaster: null,
+  pointer: null,
+};
+
+function teachRingMaterial(color) {
+  return new THREE.MeshBasicMaterial({
+    color: color, transparent: true, opacity: kTeachRingIdle,
+    depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+  });
+}
+
+function buildTeachRings() {
+  for (let i = 0; i < 6; i++) {
+    const radius = kTeachRingRadius[i];
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(radius, Math.max(0.0026, radius * 0.055), 8, 56),
+      teachRingMaterial(kTeachRingColor[i])
+    );
+    ring.position.z = kTeachRingLift[i];
+    ring.renderOrder = 900;
+    ring.visible = false;
+    ring.userData.jointIndex = i;
+    mirror.nodes[i].parent.add(ring);
+    teach.rings.push(ring);
+  }
+  teach.raycaster = new THREE.Raycaster();
+  teach.pointer = new THREE.Vector2();
+}
+
+function setTeachEnabled(on) {
+  if (on) {
+    if (!state.data || state.data.status !== 'connected') {
+      toast('设备没连上，拖动试教不可用', 'err');
+      return;
+    }
+    teach.enabled = true;
+  } else {
+    teach.enabled = false;
+    cancelTeachDrag();
+  }
+  for (const ring of teach.rings) ring.visible = teach.enabled;
+  highlightTeachRing(null);
+  const button = document.getElementById('teachToggle');
+  if (button) {
+    button.classList.toggle('on', teach.enabled);
+    button.textContent = teach.enabled ? '试教中 · 拖动关节' : '拖动试教';
+  }
+  showTeachHud('');
+}
+
+function showTeachHud(text) {
+  const hud = document.getElementById('teachHud');
+  if (!hud) return;
+  if (!text) { hud.classList.remove('show'); hud.innerHTML = ''; return; }
+  hud.innerHTML = text;
+  hud.classList.add('show');
+}
+
+function setPointerFromEvent(event) {
+  const canvas = mirror.renderer.domElement;
+  const rect = canvas.getBoundingClientRect();
+  teach.pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  teach.pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+  teach.raycaster.setFromCamera(teach.pointer, mirror.camera);
+}
+
+function highlightTeachRing(active) {
+  for (const item of teach.rings) {
+    item.material.opacity = item === active ? kTeachRingActive : kTeachRingIdle;
+  }
+}
+
+function pickTeachRing(event) {
+  if (!teach.enabled || !teach.rings.length) return null;
+  setPointerFromEvent(event);
+  const hits = teach.raycaster.intersectObjects(teach.rings, false);
+  if (!hits.length) return null;
+  return hits[0].object;
+}
+
+function teachPlanePoint() {
+  const point = new THREE.Vector3();
+  if (!teach.raycaster.ray.intersectPlane(teach.plane, point)) return null;
+  return point;
+}
+
+function teachAngleOf(point) {
+  const offset = point.clone().sub(teach.center);
+  return Math.atan2(offset.dot(teach.v), offset.dot(teach.u));
+}
+
+function jointInfo(index) {
+  if (!state.data || !state.data.joints) return null;
+  return state.data.joints.find(x => x.n === index + 1) || null;
+}
+
+function beginTeachDrag(ring, event) {
+  const index = ring.userData.jointIndex;
+  const joint = jointInfo(index);
+  if (joint && !joint.enabled) {
+    toast('J' + (index + 1) + ' 处于失能状态，位置环不工作。先点「使能」再拖动', 'err');
+    return false;
+  }
+  if (index === 3 && state.data && state.data.j4Clear === false) {
+    toast('J3 只离开原点 ' + state.data.j3Gap.toFixed(1) + '°，上臂和下臂还贴在一起，' +
+          'J4 拖不动。先把 J3 拖到 ' + Math.round(state.data.j3GuardLimit) + '° 以下', 'err');
+    return false;
+  }
+  const node = mirror.nodes[index];
+  const center = new THREE.Vector3();
+  ring.getWorldPosition(center);
+  const parentQuaternion = new THREE.Quaternion();
+  node.parent.getWorldQuaternion(parentQuaternion);
+  const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(parentQuaternion).normalize();
+
+  teach.joint = index;
+  teach.center = center;
+  teach.axis = axis;
+  teach.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(axis, center);
+  const reference = Math.abs(axis.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+  teach.u = new THREE.Vector3().crossVectors(axis, reference).normalize();
+  teach.v = new THREE.Vector3().crossVectors(axis, teach.u).normalize();
+  teach.startRaw = mirror.target[index];
+
+  setPointerFromEvent(event);
+  const point = teachPlanePoint();
+  if (!point) { teach.joint = -1; return false; }
+  teach.startAngle = teachAngleOf(point);
+
+  ring.material.opacity = kTeachRingActive;
+  ring.material.color.setHex(0x7fb4ff);
+  mirror.renderer.domElement.style.cursor = 'grabbing';
+  updateTeachHud();
+  return true;
+}
+
+function updateTeachDrag(event) {
+  if (teach.joint < 0) return;
+  setPointerFromEvent(event);
+  const point = teachPlanePoint();
+  if (!point) return;
+  let delta = teachAngleOf(point) - teach.startAngle;
+  while (delta > Math.PI) delta -= Math.PI * 2;
+  while (delta < -Math.PI) delta += Math.PI * 2;
+  const sign = kFkSign[teach.joint] || 1;
+  const raw = teach.startRaw + (delta * 180 / Math.PI) / sign;
+  const joint = jointInfo(teach.joint);
+  const offset = joint ? joint.offset : 0;
+  const lo = (joint ? joint.lo : -180) - offset;
+  const hi = (joint ? joint.hi : 180) - offset;
+  mirror.target[teach.joint] = Math.max(lo, Math.min(hi, raw));
+  mirror.current[teach.joint] = mirror.target[teach.joint];
+  teach.pending.add(teach.joint);
+  scheduleTeachFlush();
+  updateTeachHud();
+}
+
+function updateTeachHud() {
+  if (teach.joint < 0) { showTeachHud(''); return; }
+  const joint = jointInfo(teach.joint);
+  const offset = joint ? joint.offset : 0;
+  const actual = joint && joint.raw !== null ? joint.raw.toFixed(1) : '--';
+  showTeachHud('J' + (teach.joint + 1) + ' <b>' +
+               (mirror.target[teach.joint] + offset).toFixed(1) + '°</b>' +
+               ' · 实测 ' + actual + '°');
+}
+
+function scheduleTeachFlush() {
+  if (teach.timer) return;
+  teach.timer = setTimeout(() => { teach.timer = 0; flushTeach(); }, kTeachFlushMs);
+}
+
+async function flushTeach() {
+  if (teach.busy || !teach.pending.size) return;
+  if (!state.data || state.data.status !== 'connected') { teach.pending.clear(); return; }
+  const targets = [...teach.pending].map(index => {
+    const joint = jointInfo(index);
+    return {
+      joint: index + 1,
+      deg: mirror.target[index] + (joint ? joint.offset : 0),
+      speedDeg: kTeachSpeedDeg,
+    };
+  });
+  teach.pending.clear();
+  teach.busy = true;
+  try {
+    await post('/api/move', { targets: targets, fast: true });
+  } catch (err) {
+    const message = String(err.message || err);
+    const now = Date.now();
+    if (message !== teach.lastError || now - teach.lastErrorAt > 1500) {
+      toast(message, 'err');
+      teach.lastError = message;
+      teach.lastErrorAt = now;
+    }
+    for (const item of targets) {
+      const joint = state.data && state.data.joints.find(x => x.n === item.joint);
+      if (joint && isFinite(joint.raw)) {
+        mirror.target[item.joint - 1] = joint.raw;
+        mirror.current[item.joint - 1] = joint.raw;
+      }
+    }
+    teach.pending.clear();
+    if (teach.joint >= 0) endTeachDrag();
+  } finally {
+    teach.busy = false;
+    if (teach.pending.size) scheduleTeachFlush();
+  }
+}
+
+function endTeachDrag() {
+  const index = teach.joint;
+  if (index < 0) return;
+  teach.joint = -1;
+  teach.plane = null;
+  teach.holdJoint = index;
+  teach.holdUntil = Date.now() + kTeachHoldMs;
+  const ring = teach.rings[index];
+  if (ring) {
+    ring.material.opacity = kTeachRingIdle;
+    ring.material.color.setHex(kTeachRingColor[index]);
+  }
+  mirror.renderer.domElement.style.cursor = '';
+  showTeachHud('');
+  scheduleTeachFlush();
+  setTimeout(poll, kTeachHoldMs + 40);
+}
+
+function cancelTeachDrag() {
+  if (teach.joint < 0) return;
+  endTeachDrag();
+}
+
 function initMirror() {
   const canvas = document.getElementById('mirrorCanvas');
   if (!canvas) return;
@@ -1376,6 +1663,7 @@ function initMirror() {
   mirror.armMaterial = matArm;
   mirror.ready = true;
 
+  buildTeachRings();
   bindMirrorPointer(canvas);
   resizeMirror();
   refreshMirrorHud();
@@ -1486,6 +1774,13 @@ function bindMirrorPointer(canvas) {
   const kOrbitSpeed = 0.42;
   canvas.addEventListener('contextmenu', event => event.preventDefault());
   canvas.addEventListener('pointerdown', event => {
+    if (teach.enabled && event.button === 0) {
+      const ring = pickTeachRing(event);
+      if (ring && beginTeachDrag(ring, event)) {
+        canvas.setPointerCapture(event.pointerId);
+        return;
+      }
+    }
     mirror.dragging = true;
     mirror.panning = event.button === 2 || event.button === 1 || event.shiftKey;
     mirror.spinAzimuth = 0;
@@ -1495,7 +1790,15 @@ function bindMirrorPointer(canvas) {
     canvas.setPointerCapture(event.pointerId);
   });
   canvas.addEventListener('pointermove', event => {
-    if (!mirror.dragging) return;
+    if (teach.joint >= 0) { updateTeachDrag(event); return; }
+    if (!mirror.dragging) {
+      if (teach.enabled) {
+        const hovered = pickTeachRing(event);
+        canvas.style.cursor = hovered ? 'grab' : '';
+        highlightTeachRing(hovered);
+      }
+      return;
+    }
     const dx = event.clientX - mirror.lastX;
     const dy = event.clientY - mirror.lastY;
     mirror.lastX = event.clientX;
@@ -1510,12 +1813,20 @@ function bindMirrorPointer(canvas) {
     mirror.elevation = Math.max(-88, Math.min(88, mirror.elevation + mirror.spinElevation));
   });
   const release = event => {
+    if (teach.joint >= 0) {
+      endTeachDrag();
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+      return;
+    }
     mirror.dragging = false;
     mirror.panning = false;
     if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
   };
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('pointerleave', () => {
+    if (teach.joint < 0) highlightTeachRing(null);
+  });
   canvas.addEventListener('wheel', event => {
     event.preventDefault();
     mirror.radius = Math.max(0.18, Math.min(2.6, mirror.radius * Math.pow(1.0016, event.deltaY)));
@@ -1523,13 +1834,16 @@ function bindMirrorPointer(canvas) {
   canvas.addEventListener('dblclick', resetMirrorView);
   const resetButton = document.getElementById('mirrorReset');
   if (resetButton) resetButton.addEventListener('click', resetMirrorView);
+  const teachButton = document.getElementById('teachToggle');
+  if (teachButton) teachButton.addEventListener('click', () => setTeachEnabled(!teach.enabled));
 }
 
 function tickMirror() {
   if (!mirror.ready) return;
   requestAnimationFrame(tickMirror);
   for (let i = 0; i < 6; i++) {
-    mirror.current[i] += (mirror.target[i] - mirror.current[i]) * 0.3;
+    if (teach.joint === i) mirror.current[i] = mirror.target[i];
+    else mirror.current[i] += (mirror.target[i] - mirror.current[i]) * 0.3;
     mirror.qz.setFromAxisAngle(mirror.axisZ, fkJointAngle(mirror.current[i], i) * Math.PI / 180);
     mirror.qx.setFromAxisAngle(mirror.axisX, kFkDhAlpha[i] * Math.PI / 180);
     mirror.nodes[i].quaternion.copy(mirror.qz).multiply(mirror.qx);
@@ -1564,17 +1878,30 @@ function refreshMirrorHud() {
   document.getElementById('mirrorZ').textContent = (tcp[2] * 1000).toFixed(0) + ' mm';
   document.getElementById('mirrorReach').textContent =
     (Math.hypot(tcp[0], tcp[1], tcp[2]) * 1000).toFixed(0) + ' mm';
+  if (teach.joint >= 0) updateTeachHud();
 }
 
 function updateMirror(joints, offline) {
   if (!mirror.ready) return;
   if (offline) {
+    if (teach.enabled) setTeachEnabled(false);
     for (let i = 0; i < 6; i++) mirror.target[i] = kModelHome[i];
     return;
   }
   if (!joints) return;
+  return refreshMirrorFromJoints(joints);
+}
+
+function refreshMirrorFromJoints(joints) {
   for (const joint of joints) {
-    if (joint.n >= 1 && joint.n <= 6 && isFinite(joint.raw)) mirror.target[joint.n - 1] = joint.raw;
+    const index = joint.n - 1;
+    if (index < 0 || index > 5 || !Number.isFinite(joint.raw)) continue;
+    if (teach.joint === index) continue;
+    if (teach.holdJoint === index && Date.now() < teach.holdUntil) {
+      if (Math.abs(joint.raw - mirror.target[index]) > 1.0) continue;
+      teach.holdJoint = -1;
+    }
+    mirror.target[index] = joint.raw;
   }
 }
 

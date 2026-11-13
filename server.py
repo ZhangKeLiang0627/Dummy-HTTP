@@ -338,7 +338,7 @@ class RobotSession:
                 '先把 J3 打开到 %.0f° 以下（至少离原点 %.0f°）再转 J4。'
                 % (gap, kJointDefaults[3]['rest'] - kJ4GuardGapDeg, kJ4GuardGapDeg))
 
-    def moveJoints(self, targets, relative):
+    def moveJoints(self, targets, relative, fast=False):
         results = []
         with self.lock:
             if self.status != 'connected':
@@ -376,7 +376,10 @@ class RobotSession:
                 results.append('J%d -> %.2f deg (%.3f rev, %.2f rev/s)'
                                % (n, target, self.revolutionsOf(n, target), motorSpeed))
         for line in results:
-            self.log(line)
+            if not fast:
+                self.log(line)
+        if fast:
+            return results
         time.sleep(0.15)
         self.refreshAngles()
         return results
@@ -642,7 +645,10 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/resetcoords':
                 session.resetCoords()
             elif path == '/api/move':
-                session.moveJoints(payload.get('targets', []), False)
+                session.moveJoints(payload.get('targets', []), False, bool(payload.get('fast')))
+                if payload.get('fast'):
+                    self.sendJson(dict(ok=True))
+                    return
             elif path == '/api/jog':
                 session.moveJoints(payload.get('targets', []), True)
             elif path == '/api/enable':
