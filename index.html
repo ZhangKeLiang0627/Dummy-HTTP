@@ -91,14 +91,43 @@
   .kpi.ok .value { color: var(--ok); }
 
   .layout {
-    display: grid; grid-template-columns: minmax(0, 1fr) clamp(380px, 27vw, 540px);
-    gap: 18px; align-items: start;
+    display: grid; grid-template-columns: minmax(0, 1fr) 20px var(--rail, 420px);
+    column-gap: 0; row-gap: 18px; align-items: start;
   }
   .layout-main { min-width: 0; }
-  .layout-rail { position: sticky; top: 104px; }
+  .layout-rail { position: sticky; top: 104px; min-width: 0; }
   .layout-rail .mirror { height: calc(100vh - 136px); min-height: 420px; max-height: 900px; }
+
+  .layout-split {
+    position: sticky; top: 104px; align-self: start;
+    height: calc(100vh - 136px); min-height: 420px; max-height: 900px;
+    cursor: col-resize; touch-action: none; user-select: none;
+    outline: none;
+  }
+  .layout-split::before {
+    content: ''; position: absolute; left: 50%; top: 0; bottom: 0; width: 2px;
+    transform: translateX(-50%); border-radius: 2px; background: var(--line);
+    transition: background .12s, box-shadow .12s;
+  }
+  .layout-split::after {
+    content: ''; position: absolute; left: 50%; top: 50%; width: 7px; height: 46px;
+    transform: translate(-50%, -50%); border-radius: 4px;
+    background: radial-gradient(circle, var(--dim2) 1px, transparent 1.3px) center / 7px 7px repeat-y;
+    opacity: .55; transition: opacity .12s, background .12s;
+  }
+  .layout-split:hover::before, .layout-split:focus-visible::before, .layout-split.dragging::before {
+    background: var(--accent); box-shadow: 0 0 10px rgba(59,130,246,.65);
+  }
+  .layout-split:hover::after, .layout-split.dragging::after { opacity: 1; }
+  .layout-split.dragging::after {
+    background: radial-gradient(circle, var(--accent2) 1px, transparent 1.3px) center / 7px 7px repeat-y;
+  }
+  body.splitting { user-select: none; }
+  body.splitting .layout-main { pointer-events: none; }
+
   @media (max-width: 1180px) {
-    .layout { grid-template-columns: 1fr; }
+    .layout { grid-template-columns: 1fr; row-gap: 18px; }
+    .layout-split { display: none; }
     .layout-rail { position: static; }
     .layout-rail .mirror { height: 470px; }
   }
@@ -273,19 +302,24 @@
   .mirror canvas:active { cursor: grabbing; }
   .mirror-hud {
     position: absolute; left: 12px; right: 12px; bottom: 12px;
-    display: flex; justify-content: space-between; gap: 6px;
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 6px;
     padding: 9px 13px; border-radius: 10px; font-size: 12px;
     background: rgba(10,13,19,.82); border: 1px solid var(--line);
     pointer-events: none;
   }
   .mirror-hud i { font-style: normal; color: var(--dim2); margin-right: 6px; }
   .mirror-hud b { color: var(--text); font-weight: 600; }
+  .mirror-tipbar {
+    position: absolute; left: 108px; right: 12px; top: 12px;
+    display: flex; align-items: flex-start; justify-content: flex-end; gap: 8px;
+    pointer-events: none;
+  }
   .mirror-tip {
-    position: absolute; right: 14px; top: 12px; max-width: 56%; text-align: right;
-    font-size: 12px; color: var(--dim2); pointer-events: none;
+    flex: 1 1 auto; min-width: 0; text-align: right; line-height: 1.35;
+    font-size: 12px; color: var(--dim2);
   }
   .mirror-reset {
-    position: absolute; right: 12px; top: 30px;
+    flex: none; pointer-events: auto;
     font-size: 12px; color: var(--dim); letter-spacing: .3px;
     padding: 4px 10px; border-radius: 8px; cursor: pointer;
     background: rgba(10,13,19,.72); border: 1px solid var(--line2);
@@ -355,7 +389,7 @@
   <button id="btnReconnect">重新连接</button>
 </header>
 
-<div class="layout">
+<div class="layout" id="layout" style="--rail: 420px">
 <div class="layout-main">
 
 <div class="kpis">
@@ -481,6 +515,8 @@
 </section>
 
 </div>
+<div class="layout-split" id="layoutSplit" role="separator" aria-orientation="vertical"
+     aria-label="拖动调整 3D 视窗宽度" tabindex="0" title="拖动调整宽度 · 双击恢复默认"></div>
 <aside class="layout-rail">
   <section style="margin-top:0">
     <h2>3D 镜像 <span class="count">FK 复刻自固件 · 只读</span></h2>
@@ -492,8 +528,10 @@
         <span><i>Z</i><b id="mirrorZ">--</b></span>
         <span><i>离基座</i><b id="mirrorReach">--</b></span>
       </div>
-      <div class="mirror-tip">拖动旋转 · 右键/Shift 拖动平移 · 滚轮缩放</div>
-      <button class="mirror-reset" id="mirrorReset" type="button">复位视角</button>
+      <div class="mirror-tipbar">
+        <div class="mirror-tip">拖动旋转 · 右键/Shift 拖动平移 · 滚轮缩放</div>
+        <button class="mirror-reset" id="mirrorReset" type="button">复位视角</button>
+      </div>
       <button class="mirror-teach" id="teachToggle" type="button">拖动试教</button>
       <div class="teach-hud" id="teachHud"></div>
     </div>
@@ -1756,6 +1794,117 @@ function resizeMirror() {
   mirror.camera.updateProjectionMatrix();
 }
 
+const kRailMinWidth = 340;
+const kRailMaxWidth = 900;
+const kMainMinWidth = 340;
+const kRailStoreKey = 'dummy.railWidth';
+const layoutBox = document.getElementById('layout');
+const splitHandle = document.getElementById('layoutSplit');
+const railBox = document.querySelector('.layout-rail');
+let railWidth = 0;
+let mirrorResizeQueued = false;
+
+function scheduleMirrorResize() {
+  if (mirrorResizeQueued) return;
+  mirrorResizeQueued = true;
+  requestAnimationFrame(() => {
+    mirrorResizeQueued = false;
+    resizeMirror();
+  });
+}
+
+function defaultRailWidth() {
+  return Math.min(Math.max(380, window.innerWidth * 0.27), 540);
+}
+
+function railWidthRange() {
+  const gutter = splitHandle.getBoundingClientRect().width || 20;
+  const room = layoutBox.clientWidth - kMainMinWidth - gutter;
+  return [kRailMinWidth, Math.max(kRailMinWidth, Math.min(kRailMaxWidth, room))];
+}
+
+function applyRailWidth(width) {
+  const [lo, hi] = railWidthRange();
+  railWidth = Math.round(Math.min(Math.max(width, lo), hi));
+  layoutBox.style.setProperty('--rail', railWidth + 'px');
+  scheduleMirrorResize();
+}
+
+function rememberRailWidth() {
+  try {
+    localStorage.setItem(kRailStoreKey, String(railWidth));
+  } catch (err) {
+    return;
+  }
+}
+
+function readRailWidth() {
+  try {
+    return parseFloat(localStorage.getItem(kRailStoreKey));
+  } catch (err) {
+    return NaN;
+  }
+}
+
+function initSplitter() {
+  if (!layoutBox || !splitHandle || !railBox) return;
+  const savedWidth = readRailWidth();
+  applyRailWidth(Number.isFinite(savedWidth) ? savedWidth : defaultRailWidth());
+
+  let drag = null;
+
+  splitHandle.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    drag = { startX: event.clientX, startWidth: railBox.getBoundingClientRect().width };
+    try {
+      splitHandle.setPointerCapture(event.pointerId);
+    } catch (err) {
+      drag.uncaptured = true;
+    }
+    splitHandle.classList.add('dragging');
+    document.body.classList.add('splitting');
+    event.preventDefault();
+  });
+
+  splitHandle.addEventListener('pointermove', event => {
+    if (!drag) return;
+    applyRailWidth(drag.startWidth - (event.clientX - drag.startX));
+  });
+
+  const endDrag = event => {
+    if (!drag) return;
+    drag = null;
+    if (splitHandle.hasPointerCapture(event.pointerId)) splitHandle.releasePointerCapture(event.pointerId);
+    splitHandle.classList.remove('dragging');
+    document.body.classList.remove('splitting');
+    rememberRailWidth();
+  };
+  splitHandle.addEventListener('pointerup', endDrag);
+  splitHandle.addEventListener('pointercancel', endDrag);
+
+  splitHandle.addEventListener('dblclick', () => {
+    applyRailWidth(defaultRailWidth());
+    rememberRailWidth();
+  });
+
+  splitHandle.addEventListener('keydown', event => {
+    const step = event.shiftKey ? 60 : 20;
+    if (event.key === 'ArrowLeft') applyRailWidth(railWidth + step);
+    else if (event.key === 'ArrowRight') applyRailWidth(railWidth - step);
+    else return;
+    rememberRailWidth();
+    event.preventDefault();
+  });
+
+  window.addEventListener('resize', () => applyRailWidth(railWidth || defaultRailWidth()));
+
+  const mirrorBox = document.querySelector('.mirror');
+  if (mirrorBox && typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(scheduleMirrorResize).observe(mirrorBox);
+  }
+}
+
+
 function panMirrorFocus(dx, dy) {
   const right = new THREE.Vector3().setFromMatrixColumn(mirror.camera.matrixWorld, 0);
   const up = new THREE.Vector3().setFromMatrixColumn(mirror.camera.matrixWorld, 1);
@@ -1912,6 +2061,7 @@ buildCards();
 buildParamJoints();
 buildHomeButtons();
 buildAlignButtons();
+initSplitter();
 initMirror();
 poll();
 </script>
