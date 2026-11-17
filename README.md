@@ -168,33 +168,48 @@ Dummy-HTTP/
 
 ## 接口
 
+命名按「动词 + 对象」：`move*` 一定会动物理手臂，`set*` 只写配置或开关，
+`applyhomeoffset` 是唯一写 EEPROM 的动作。
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/state` | 六轴角度、限位、使能、参数、日志尾、拦截计数 |
-| POST | `/api/move` | `{targets:[{joint,deg,speedDeg}], fast}`，按 deg/s 下发位置；`fast` 只下发不等待回读 |
-| POST | `/api/jog` | `{targets:[{joint,delta}]}` 增量点动 |
-| POST | `/api/movel` | `{x,y,z,a,b,c}` 逆解移动，走固件 `move_l()` |
-| POST | `/api/enable` | `{enable,joints}` 逐关节使能 / 失能 |
-| POST | `/api/home` | `{joints}` 写零点：把当前姿态记成该关节基准角（`apply_home_offset`，写 EEPROM） |
-| POST | `/api/homeall` | 全部移到基准角（会动），带 J3/J4 干涉分段保护 |
-| POST | `/api/rgb` | `{enable,mode}`，mode 0~5 |
-| POST | `/api/param` | `{joints,name,value}` 白名单参数写入 |
-| POST | `/api/resetcoords` | 清空面板显示偏移，只改显示 |
+| GET | `/api/state` | 全量状态：六轴、参数、日志尾、拦截计数 |
+| POST | `/api/movejoints` | `{targets:[{joint,targetDeg,degPerSec}],skipReadback}` 关节空间绝对角；`skipReadback` 只下发不等回读 |
+| POST | `/api/jog` | `{targets:[{joint,deltaDeg}]}` 增量点动 |
+| POST | `/api/movepose` | `{x,y,z,a,b,c}` 逆解到指定位姿，走固件 `move_l()`，ABC 是欧拉角 |
+| POST | `/api/movehome` | 六轴移到基准角，带 J3/J4 干涉分段保护 |
+| POST | `/api/applyhomeoffset` | `{joints}` 把当前姿态记成该关节基准角（`apply_home_offset`，写 EEPROM） |
+| POST | `/api/setenable` | `{joints,enabled}` 逐关节使能 / 失能 |
+| POST | `/api/setparam` | `{joints,name,value}` 白名单参数写入 |
+| POST | `/api/setrgb` | `{enabled,mode}`，mode 0~5 |
+| POST | `/api/cleardisplayoffset` | 清空面板显示偏移，只改显示，不碰设备 |
 | POST | `/api/reconnect` | 重新枚举 USB 设备 |
 | POST | `/api/clearlog` | 清空日志 |
+
+`/api/state` 里每个关节的字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `displayDeg` | 面板显示的角，等于 `firmwareDeg + displayOffset` |
+| `firmwareDeg` | 固件原始读数 |
+| `displayOffset` | 面板显示偏移，只影响显示和下发换算 |
+| `homeDeg` | 基准角，也就是「回零点」的目标角 |
+| `overDeg` | 超出限位的度数，0 表示在范围内 |
+| `lo` / `hi` | 固件限位下限 / 上限 |
 
 ## 安全红线
 
 `server.py` 里的 `kForbiddenMethods` 拦住会毁掉标定成果的调用——编码器校准 `do_calibration`、
 整臂零点标定流程 `calibrate_home_offset`、恢复出厂 `erase_configs`、关节板重启 `reboot`、
-改 CAN 节点号 `set_node_id`、直接给电流或速度。方法名不在白名单里直接拒绝，
-`/api/zero`、`/api/calibrate`、`/api/erase`、`/api/reboot` 这四个路径也一律 403。
+改 CAN 节点号 `set_node_id`、直接给电流或速度。方法名不在白名单里直接拒绝；路径层面还放了
+`/api/calibrate`、`/api/eraseconfigs`、`/api/reboot`、`/api/setnodeid` 四个诱饵，命中返回 403
+并在日志里记一条 BLOCKED。
 
-面板上唯一会写 EEPROM 的动作是「写零点」（`apply_home_offset`）：只改 `encoderHomeOffset`，
-把当前姿态定义成基准角，不动编码器标定表、不动电流、不动 PID，确认框有二次确认。
-校准、恢复出厂、重启这些只能本人用 fibre 的 CLI 做，面板不提供入口。
+面板上唯一会写 EEPROM 的动作是「写零点」（`applyhomeoffset` → 固件 `apply_home_offset`）：
+只改 `encoderHomeOffset`，把当前姿态定义成基准角，不动编码器标定表、不动电流、不动 PID，
+确认框有二次确认。校准、恢复出厂、重启这些只能本人用 fibre 的 CLI 做，面板不提供入口。
 
-`/api/param` 是白名单：只放电流限幅、速度、加速度和 DPC 四项 PID，`set_current`、
+`/api/setparam` 是白名单：只放电流限幅、速度、加速度和 DPC 四项 PID，`set_current`、
 `set_velocity` 这类绕过位置环的命令永远进不来。
 
 <p align="center">

@@ -50,6 +50,13 @@ kForbiddenMethods = {
     'set_velocity': '速度模式没有位置闭环，不做限位保护',
 }
 
+kDecoyPaths = {
+    '/api/calibrate': 'do_calibration',
+    '/api/eraseconfigs': 'erase_configs',
+    '/api/reboot': 'reboot',
+    '/api/setnodeid': 'set_node_id',
+}
+
 kJointStatic = {
     1: dict(inverse=False, reduction=50),
     2: dict(inverse=False, reduction=50),
@@ -82,7 +89,7 @@ kParamSpec = {
 
 
 def defaultJointState():
-    return {n: dict(offset=0.0) for n in kJointDefaults}
+    return {n: dict(displayOffset=0.0) for n in kJointDefaults}
 
 
 def loadJointState():
@@ -99,8 +106,9 @@ def loadJointState():
             continue
         if n not in state or not isinstance(entry, dict):
             continue
-        if 'offset' in entry:
-            state[n]['offset'] = float(entry['offset'])
+        legacy = entry.get('displayOffset', entry.get('offset'))
+        if legacy is not None:
+            state[n]['displayOffset'] = float(legacy)
     return state
 
 
@@ -193,13 +201,13 @@ class RobotSession:
         base = kJointDefaults[n]
         return base['lo'], base['hi']
 
-    def degOf(self, n, raw):
-        return raw + self.jointState[n]['offset']
+    def displayDegOf(self, n, firmwareDeg):
+        return firmwareDeg + self.jointState[n]['displayOffset']
 
-    def revolutionsOf(self, n, deg):
+    def revolutionsOf(self, n, displayDeg):
         static = kJointStatic[n]
-        rawDeg = deg - self.jointState[n]['offset']
-        signedDeg = -rawDeg if static['inverse'] else rawDeg
+        firmwareDeg = displayDeg - self.jointState[n]['displayOffset']
+        signedDeg = -firmwareDeg if static['inverse'] else firmwareDeg
         return signedDeg / 360.0 * static['reduction']
 
     def connectBlocking(self):
@@ -299,22 +307,22 @@ class RobotSession:
             state = jointState[n]
             lo, hi = self.limitsOf(n)
             homeDeg = kJointDefaults[n]['rest']
-            deg = (anglesRaw[n] + state['offset']) if rawSeen[n] else None
-            over = 0.0
-            if deg is not None:
-                if deg < lo - kOverToleranceDeg:
-                    over = deg - lo
-                elif deg > hi + kOverToleranceDeg:
-                    over = deg - hi
+            displayDeg = (anglesRaw[n] + state['displayOffset']) if rawSeen[n] else None
+            overDeg = 0.0
+            if displayDeg is not None:
+                if displayDeg < lo - kOverToleranceDeg:
+                    overDeg = displayDeg - lo
+                elif displayDeg > hi + kOverToleranceDeg:
+                    overDeg = displayDeg - hi
             joints.append(dict(
-                n=n, deg=deg, raw=anglesRaw[n], lo=lo, hi=hi,
-                homeDeg=homeDeg, over=over,
+                n=n, displayDeg=displayDeg, firmwareDeg=anglesRaw[n], lo=lo, hi=hi,
+                homeDeg=homeDeg, overDeg=overDeg,
                 inverse=static['inverse'], reduction=static['reduction'],
-                offset=state['offset'], enabled=bool(enabled.get(n, True)),
+                displayOffset=state['displayOffset'], enabled=bool(enabled.get(n, True)),
             ))
         forbidden = [dict(name=name, reason=reason) for name, reason in kForbiddenMethods.items()]
         j3 = next(entry for entry in joints if entry['n'] == 3)
-        j3Gap = self.j3GapDeg(j3['deg']) if j3['deg'] is not None else None
+        j3Gap = self.j3GapDeg(j3['displayDeg']) if j3['displayDeg'] is not None else None
         return dict(status=status, errorMessage=errorMessage, serial=serial, joints=joints,
                     params=params, paramSpec=kParamSpec, log=logLines, forbidden=forbidden,
                     blockedCount=blockedCount,
@@ -336,7 +344,7 @@ class RobotSession:
                 '先把 J3 打开到 %.0f° 以下（至少离原点 %.0f°）再转 J4。'
                 % (gap, kJointDefaults[3]['rest'] - kJ4GuardGapDeg, kJ4GuardGapDeg))
 
-    def moveJoints(self, targets, relative, fast=False):
+    def moveJoints(self, targets, isRelative=False, skipReadback=False):
         results = []
         with self.lock:
             if self.status != 'connected':
@@ -347,43 +355,47 @@ class RobotSession:
                 n = int(item['joint'])
                 if n not in kJointStatic:
                     raise RuntimeError('joint %s not found' % n)
-                if relative:
-                    target = self.degOf(n, self.anglesRaw[n]) + float(item['delta'])
+                if isRelative:
+                    target = self.displayDegOf(n, self.anglesRaw[n]) + float(item['deltaDeg'])
                 else:
-                    target = float(item['deg'])
+                    target = float(item['targetDeg'])
                 lo, hi = self.limitsOf(n)
                 if target < lo - 1e-6 or target > hi + 1e-6:
                     raise RuntimeError('J%d 目标 %.2f 超限 [%.1f, %.1f]' % (n, target, lo, hi))
-                plan.append((n, target, float(item.get('speedDeg', kDefaultJointSpeedDeg))))
-            if any(n == 4 and abs(target - self.degOf(4, self.anglesRaw[4])) > kJ4MoveEpsilonDeg
+                plan.append((n, target, float(item.get('degPerSec', kDefaultJointSpeedDeg))))
+            if any(n == 4 and abs(target - self.displayDegOf(4, self.anglesRaw[4])) > kJ4MoveEpsilonDeg
                    for n, target, _ in plan):
                 j3After = next((target for n, target, _ in plan if n == 3),
-                               self.degOf(3, self.anglesRaw[3]))
+                               self.displayDegOf(3, self.anglesRaw[3]))
                 self.guardJ4Clearance(j3After)
             j3Target = next((target for n, target, _ in plan if n == 3), None)
             if j3Target is not None and self.j3GapDeg(j3Target) < kJ4GuardGapDeg:
-                j4Deg = self.degOf(4, self.anglesRaw[4])
+                j4Deg = self.displayDegOf(4, self.anglesRaw[4])
                 if abs(j4Deg - kJointDefaults[4]['rest']) > kJ4MoveEpsilonDeg:
                     raise RuntimeError(
                         'J3 不能收到 %.2f deg：J4 现在 %.2f deg 不在原点，J3 收回去会直接压到它。'
                         '先把 J4 转回 %.0f deg，或者直接点「全部回零点」让面板按 让开 J3 -> J4 回零 -> 收 J3 的顺序走。'
                         % (j3Target, j4Deg, kJointDefaults[4]['rest']))
-            for n, target, speedDeg in plan:
+            for n, target, degPerSec in plan:
                 motorSpeed = max(kMinMotorSpeed,
-                                 min(kMaxMotorSpeed, speedDeg / 360.0 * kJointStatic[n]['reduction']))
+                                 min(kMaxMotorSpeed, degPerSec / 360.0 * kJointStatic[n]['reduction']))
                 self.jointOf(n).set_position_with_time(self.revolutionsOf(n, target), motorSpeed)
                 results.append('J%d -> %.2f deg (%.3f rev, %.2f rev/s)'
                                % (n, target, self.revolutionsOf(n, target), motorSpeed))
         for line in results:
-            if not fast:
+            if not skipReadback:
                 self.log(line)
-        if fast:
+        if skipReadback:
             return results
         time.sleep(0.15)
         self.refreshAngles()
         return results
 
     def moveToPose(self, pose):
+        missing = [key for key in ('x', 'y', 'z', 'a', 'b', 'c') if key not in pose]
+        if missing:
+            raise RuntimeError('movepose 需要 %s（XYZ 单位 mm，ABC 是欧拉角单位 deg，与固件 move_l 同序）'
+                               % ', '.join(missing))
         x = float(pose['x'])
         y = float(pose['y'])
         z = float(pose['z'])
@@ -412,23 +424,23 @@ class RobotSession:
         motorSpeed = max(kMinMotorSpeed,
                          min(kMaxMotorSpeed, kJointHomeSpeedDeg / 360.0 * kJointStatic[n]['reduction']))
         self.jointOf(n).set_position_with_time(self.revolutionsOf(n, target), motorSpeed)
-        return 'J%d %.2f -> %.2f deg' % (n, self.degOf(n, self.anglesRaw[n]), target)
+        return 'J%d %.2f -> %.2f deg' % (n, self.displayDegOf(n, self.anglesRaw[n]), target)
 
     def restTargetOf(self, n):
         lo, hi = self.limitsOf(n)
         return max(lo, min(hi, kJointDefaults[n]['rest']))
 
     def waitJointDeg(self, n, target, speedDeg):
-        timeout = (abs(self.degOf(n, self.anglesRaw[n]) - target) / max(speedDeg, 1.0)
+        timeout = (abs(self.displayDegOf(n, self.anglesRaw[n]) - target) / max(speedDeg, 1.0)
                    * kHomeWaitSlackRatio + kHomeWaitSeconds)
         deadline = time.time() + timeout
         while time.time() < deadline:
             self.refreshAngles()
-            if abs(self.degOf(n, self.anglesRaw[n]) - target) <= kJointSettleToleranceDeg:
+            if abs(self.displayDegOf(n, self.anglesRaw[n]) - target) <= kJointSettleToleranceDeg:
                 return True
         return False
 
-    def homeAllJoints(self):
+    def moveHome(self):
         with self.lock:
             if self.status != 'connected':
                 raise RuntimeError('device not connected')
@@ -440,7 +452,7 @@ class RobotSession:
             skipped = [n for n in sorted(kJointStatic) if not self.enabled.get(n, True)]
             j3Moving = 3 not in skipped
             j4Moving = 4 not in skipped
-            j4Deg = self.degOf(4, self.anglesRaw[4])
+            j4Deg = self.displayDegOf(4, self.anglesRaw[4])
             j4OffRest = abs(j4Deg - kJointDefaults[4]['rest']) > kJ4MoveEpsilonDeg
             if j4OffRest and not j4Moving and j3Moving:
                 raise RuntimeError(
@@ -454,7 +466,7 @@ class RobotSession:
                     continue
                 moved.append(self.driveJointTo(n, self.restTargetOf(n)))
             if j4Staged:
-                j3Deg = self.degOf(3, self.anglesRaw[3])
+                j3Deg = self.displayDegOf(3, self.anglesRaw[3])
                 if self.j3GapDeg(j3Deg) < kJ4GuardGapDeg:
                     openDeg = kJointDefaults[3]['rest'] - kJ4GuardGapDeg - kHomeOpenMarginDeg
                     moved.append(self.driveJointTo(3, openDeg))
@@ -463,20 +475,20 @@ class RobotSession:
                     if not self.waitJointDeg(3, openDeg, kJointHomeSpeedDeg):
                         raise RuntimeError('J3 没开到 %.2f deg（现在 %.2f deg），已停住不再动，'
                                            'J4 也没有转，不会干涉。再点一次或手动把 J3 打开。'
-                                           % (openDeg, self.degOf(3, self.anglesRaw[3])))
+                                           % (openDeg, self.displayDegOf(3, self.anglesRaw[3])))
                 moved.append(self.driveJointTo(4, self.restTargetOf(4)))
                 self.log('回零点 2/3 · J4 回零点：%.2f -> %.2f deg（J3 保持张开）'
                          % (j4Deg, self.restTargetOf(4)))
                 if not self.waitJointDeg(4, self.restTargetOf(4), kJointHomeSpeedDeg):
                     raise RuntimeError('J4 停在 %.2f deg 没回到原点，J3 就停在 %.2f deg 不收回去，'
                                        '避免压到 J4。手动帮 J4 一把（或调大它的电流限幅）后再点一次「全部回零点」。'
-                                       % (self.degOf(4, self.anglesRaw[4]), self.degOf(3, self.anglesRaw[3])))
+                                       % (self.displayDegOf(4, self.anglesRaw[4]), self.displayDegOf(3, self.anglesRaw[3])))
                 moved.append(self.driveJointTo(3, self.restTargetOf(3)))
                 self.log('回零点 3/3 · J4 已到原点，J3 收回 %.2f deg' % self.restTargetOf(3))
                 if not self.waitJointDeg(3, self.restTargetOf(3), kJointHomeSpeedDeg):
                     self.log('注意：J3 停在 %.2f deg，没收到 %.2f deg（多半是重力矩不够），'
                              '再点一次回零点或手动帮它一把'
-                             % (self.degOf(3, self.anglesRaw[3]), self.restTargetOf(3)))
+                             % (self.displayDegOf(3, self.anglesRaw[3]), self.restTargetOf(3)))
             else:
                 for n in (3, 4):
                     if n in skipped:
@@ -488,7 +500,7 @@ class RobotSession:
             self.log('回零点跳过已失能关节: %s' % ', '.join('J%d' % n for n in skipped))
         return dict(moved=moved, skipped=skipped)
 
-    def homeJoints(self, joints):
+    def applyHomeOffset(self, joints):
         results = []
         with self.lock:
             if self.status != 'connected':
@@ -507,7 +519,7 @@ class RobotSession:
                 rawAfter = self.anglesRaw[n]
                 shift = (rawBefore - rawAfter + 180.0) % 360.0 - 180.0
                 rest = kJointDefaults[n]['rest']
-                self.jointState[n]['offset'] = rest - rawAfter
+                self.jointState[n]['displayOffset'] = rest - rawAfter
                 lo, hi = self.limitsOf(n)
                 results.append('J%d 写零点：当前姿态记为基准 %.2f deg（固件读数 %.2f -> %.2f，编码器零点平移 %.2f），限位仍是 [%.1f, %.1f]'
                                % (n, rest, rawBefore, rawAfter, shift, lo, hi))
@@ -516,14 +528,14 @@ class RobotSession:
             self.log(line)
         return results
 
-    def resetCoords(self):
+    def clearDisplayOffset(self):
         with self.lock:
             self.jointState = defaultJointState()
             saveJointState(self.jointState)
         self.log('面板显示偏移已清零（只改面板，没碰设备）；此刻显示的就是固件原始读数')
         self.refreshAngles()
 
-    def setRgb(self, enable, mode):
+    def setRgb(self, enabled, mode):
         mode = int(mode)
         if mode < kRgbModeMin or mode > kRgbModeMax:
             raise RuntimeError('RGB 模式只有 %d~%d（彩虹/呼吸/闪烁/全红/全绿/全蓝），固件里没有 %d 这一档'
@@ -531,12 +543,12 @@ class RobotSession:
         with self.lock:
             if self.status != 'connected':
                 raise RuntimeError('device not connected')
-            self.device.robot.set_rgb_enable(bool(enable))
+            self.device.robot.set_rgb_enable(bool(enabled))
             self.device.robot.set_rgb_mode(mode)
-        self.log('RGB enable=%s mode=%d' % (enable, mode))
-        return 'RGB %s · 模式 %d' % ('开' if enable else '关', mode)
+        self.log('RGB enabled=%s mode=%d' % (enabled, mode))
+        return 'RGB %s · 模式 %d' % ('开' if enabled else '关', mode)
 
-    def setEnable(self, joints, enable):
+    def setEnable(self, joints, enabled):
         targets = sorted(joints) if joints else sorted(kJointStatic)
         with self.lock:
             if self.status != 'connected':
@@ -545,12 +557,12 @@ class RobotSession:
             for n in targets:
                 if n not in kJointStatic:
                     raise RuntimeError('joint %s not found' % n)
-                self.jointOf(n).set_enable(bool(enable))
-                self.enabled[n] = bool(enable)
+                self.jointOf(n).set_enable(bool(enabled))
+                self.enabled[n] = bool(enabled)
                 self.enableStamp[n] = time.time()
                 self.enableRef[n] = self.anglesRaw[n]
         label = 'J' + ',J'.join(str(n) for n in targets) if len(targets) < len(kJointStatic) else '全部关节'
-        self.log('%s enable=%s' % (label, enable))
+        self.log('%s enabled=%s' % (label, enabled))
         time.sleep(0.2)
         self.refreshAngles()
         return label
@@ -657,47 +669,48 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get('Content-Length') or 0)
-        raw = self.rfile.read(length) if length else b'{}'
+        body = self.rfile.read(length) if length else b'{}'
         try:
-            payload = json.loads(raw.decode('utf-8')) if raw else {}
+            payload = json.loads(body.decode('utf-8')) if body else {}
         except Exception:
             self.sendJson(dict(ok=False, error='bad json'), 400)
             return
         path = self.path.split('?')[0].rstrip('/')
         try:
-            if path in ('/api/zero', '/api/calibrate', '/api/reboot', '/api/erase'):
-                session.rejectDangerous(path.split('/')[-1])
-            elif path == '/api/home':
-                session.homeJoints([int(x) for x in payload.get('joints', [])])
-            elif path == '/api/homeall':
-                outcome = session.homeAllJoints()
+            if path in kDecoyPaths:
+                session.rejectDangerous(kDecoyPaths[path])
+            elif path == '/api/applyhomeoffset':
+                session.applyHomeOffset([int(x) for x in payload.get('joints', [])])
+            elif path == '/api/movehome':
+                outcome = session.moveHome()
                 self.sendJson(dict(ok=True, moved=outcome['moved'], skipped=outcome['skipped'],
                                    message='; '.join(outcome['moved']),
                                    **session.snapshot()))
                 return
-            elif path == '/api/resetcoords':
-                session.resetCoords()
-            elif path == '/api/move':
-                session.moveJoints(payload.get('targets', []), False, bool(payload.get('fast')))
-                if payload.get('fast'):
+            elif path == '/api/cleardisplayoffset':
+                session.clearDisplayOffset()
+            elif path == '/api/movejoints':
+                skipReadback = bool(payload.get('skipReadback'))
+                session.moveJoints(payload.get('targets', []), skipReadback=skipReadback)
+                if skipReadback:
                     self.sendJson(dict(ok=True))
                     return
-            elif path == '/api/movel':
+            elif path == '/api/movepose':
                 message = session.moveToPose(payload)
                 self.sendJson(dict(ok=True, message=message, **session.snapshot()))
                 return
-            elif path == '/api/rgb':
-                message = session.setRgb(payload.get('enable', True), payload.get('mode', kRgbModeMin))
+            elif path == '/api/setrgb':
+                message = session.setRgb(payload.get('enabled', True), payload.get('mode', kRgbModeMin))
                 self.sendJson(dict(ok=True, message=message, **session.snapshot()))
                 return
             elif path == '/api/jog':
-                session.moveJoints(payload.get('targets', []), True)
-            elif path == '/api/enable':
+                session.moveJoints(payload.get('targets', []), isRelative=True)
+            elif path == '/api/setenable':
                 label = session.setEnable([int(x) for x in payload.get('joints', [])],
-                                          bool(payload.get('enable')))
+                                          bool(payload.get('enabled')))
                 self.sendJson(dict(ok=True, label=label, **session.snapshot()))
                 return
-            elif path == '/api/param':
+            elif path == '/api/setparam':
                 session.setParam([int(x) for x in payload.get('joints', [])],
                                  payload.get('name', ''), payload.get('value'))
             elif path == '/api/reconnect':
@@ -718,8 +731,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    session.log('panel up · allowed: read / move / jog / homeAll / enable(per joint) / basic params / apply_home_offset(per joint)')
-    session.log('red line · never implemented: do_calibration, calibrate_home_offset, erase_configs, reboot, set_node_id')
+    session.log('panel up · allowed: state / movejoints / jog / movepose / movehome / applyhomeoffset / '
+                'setenable / setparam / setrgb')
+    session.log('red line · never implemented: do_calibration, calibrate_home_offset, erase_configs, '
+                'reboot, set_node_id')
     threading.Thread(target=session.serviceLoop, daemon=True).start()
     server = ThreadingHTTPServer((kBindHost, kPort), Handler)
     session.log('panel listening on http://%s:%d' % (kBindHost, kPort))

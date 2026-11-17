@@ -30,12 +30,12 @@ REMOTE_DIR = os.environ.get('DUMMY_VM_PANEL_DIR', '/mnt/share/MyWorkSpace/tmp/Du
 PYTHON = os.environ.get('DUMMY_VM_PYTHON', '/home/hugokkl/miniconda3/bin/python3')
 
 REBUILT_COORDS = {
-    '1': {'offset': 0.0},
-    '2': {'offset': 0.0},
-    '3': {'offset': 0.0},
-    '4': {'offset': 0.0},
-    '5': {'offset': 0.0},
-    '6': {'offset': 0.0},
+    '1': {'displayOffset': 0.0},
+    '2': {'displayOffset': 0.0},
+    '3': {'displayOffset': 0.0},
+    '4': {'displayOffset': 0.0},
+    '5': {'displayOffset': 0.0},
+    '6': {'displayOffset': 0.0},
 }
 
 
@@ -137,9 +137,9 @@ def main():
         print('--- state ---')
         print('status=%s serial=%s' % (data['status'], data['serial']))
         for j in data['joints']:
-            print('  J%d deg=%s raw=%.2f lo=%.1f hi=%.1f offset=%.2f over=%.2f enabled=%s'
-                  % (j['n'], '--' if j['deg'] is None else '%.2f' % j['deg'],
-                     j['raw'], j['lo'], j['hi'], j['offset'], j['over'], j['enabled']))
+            print('  J%d displayDeg=%s firmwareDeg=%.2f lo=%.1f hi=%.1f displayOffset=%.2f overDeg=%.2f enabled=%s'
+                  % (j['n'], '--' if j['displayDeg'] is None else '%.2f' % j['displayDeg'],
+                     j['firmwareDeg'], j['lo'], j['hi'], j['displayOffset'], j['overDeg'], j['enabled']))
     except Exception as exc:
         print('state parse failed: %s' % exc)
         print(out[:400])

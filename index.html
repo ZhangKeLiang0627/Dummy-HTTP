@@ -784,11 +784,11 @@ function buildCards() {
     const ref = {};
     const map = {
       meta: '[data-meta]', tagen: '[data-tagen]',
-      tagover: '[data-tagover]', deg: '[data-deg]', raw: '[data-raw]',
+      tagover: '[data-tagover]', displayDeg: '[data-deg]', firmwareDeg: '[data-raw]',
       zone: '[data-zone]', cursor: '[data-cursor]', lo: '[data-lo]', hi: '[data-hi]',
       home: '[data-home]', range: '[data-range]', rangeval: '[data-rangeval]',
       target: '[data-target]', go: '[data-go]', gohome: '[data-gohome]',
-      over: '[data-over]', offnote: '[data-offnote]',
+      overNote: '[data-over]', offnote: '[data-offnote]',
       guardhelp: '[data-guardhelp]', toggleen: '[data-toggleen]',
     };
     for (const key of Object.keys(map)) ref[key] = card.querySelector(map[key]);
@@ -800,7 +800,7 @@ function buildCards() {
       if (e.key === 'Enter') moveTo(n, parseFloat(ref.target.value));
     });
     ref.nudges.forEach(btn => btn.addEventListener('click', () => nudge(n, parseFloat(btn.dataset.nudge))));
-    ref.gohome.addEventListener('click', () => goHome(n));
+    ref.gohome.addEventListener('click', () => moveToHome(n));
     ref.toggleen.addEventListener('click', () => toggleEnable(n));
 
     if (n === 4) {
@@ -839,17 +839,17 @@ function buildParamJoints() {
   }
 }
 
-function buildHomeButtons() {
+function buildHomeOffsetButtons() {
   const wrap = document.getElementById('homeRow');
   for (const n of kJoints) {
     const btn = document.createElement('button');
     btn.className = 'small home';
     btn.textContent = 'J' + n + ' 写零点';
-    btn.addEventListener('click', () => applyHome([n]));
+    btn.addEventListener('click', () => applyHomeOffset([n]));
     wrap.appendChild(btn);
   }
   const allButton = document.getElementById('btnHomeAll');
-  if (allButton) allButton.addEventListener('click', () => applyHome(kJoints, true));
+  if (allButton) allButton.addEventListener('click', () => applyHomeOffset(kJoints, true));
 }
 
 const kRgbModes = [
@@ -913,7 +913,7 @@ function buildRgbControls() {
 async function applyRgb() {
   paintRgbControls();
   try {
-    const res = await post('/api/rgb', { enable: rgbState.enable, mode: rgbState.mode });
+    const res = await post('/api/setrgb', { enabled: rgbState.enable, mode: rgbState.mode });
     localStorage.setItem(kRgbStoreKey, JSON.stringify(rgbState));
     toast(res.message || '已下发', 'ok');
   } catch (err) {
@@ -940,9 +940,9 @@ function j3HomeBlocked(target) {
   const limit = data.j3GuardLimit;
   if (target === undefined || !isFinite(target) || target <= limit) return null;
   const j4 = data.joints.find(x => x.n === 4);
-  if (!j4 || j4.deg === null) return null;
-  if (Math.abs(j4.deg - j4.homeDeg) <= 0.5) return null;
-  return 'J4 现在 ' + j4.deg.toFixed(1) + '°，不在原点。J3 收到 ' + target.toFixed(1) +
+  if (!j4 || j4.displayDeg === null) return null;
+  if (Math.abs(j4.displayDeg - j4.homeDeg) <= 0.5) return null;
+  return 'J4 现在 ' + j4.displayDeg.toFixed(1) + '°，不在原点。J3 收到 ' + target.toFixed(1) +
     '° 会压到它，先让 J4 回 ' + j4.homeDeg.toFixed(0) + '°（或直接点「全部回零点」按顺序走）。';
 }
 
@@ -961,7 +961,7 @@ async function moveTo(n, deg) {
   const block = n === 3 ? j3HomeBlocked(deg) : null;
   if (block) { toast(block, 'err'); return; }
   try {
-    await post('/api/move', { targets: [{ joint: n, deg: deg }] });
+    await post('/api/movejoints', { targets: [{ joint: n, targetDeg: deg }] });
     toast('J' + n + ' → ' + deg.toFixed(2) + ' deg', 'ok');
     poll();
   } catch (err) {
@@ -980,10 +980,10 @@ async function nudge(n, delta) {
           Math.round(state.data.j3GuardLimit) + '° 以下', 'err');
     return;
   }
-  const block = n === 3 && joint && joint.deg !== null ? j3HomeBlocked(joint.deg + delta) : null;
+  const block = n === 3 && joint && joint.displayDeg !== null ? j3HomeBlocked(joint.displayDeg + delta) : null;
   if (block) { toast(block, 'err'); return; }
   try {
-    await post('/api/jog', { targets: [{ joint: n, delta: delta }] });
+    await post('/api/jog', { targets: [{ joint: n, deltaDeg: delta }] });
     toast('J' + n + ' 移动 ' + (delta > 0 ? '+' : '') + delta + ' deg', 'ok');
     poll();
   } catch (err) {
@@ -999,7 +999,7 @@ async function toggleEnable(n) {
       '只有 J' + n + ' 会卸力，其它关节保持使能继续支撑。\n' +
       '失能的关节会靠重力自由下落，注意别让连杆砸到东西或扯到线。\n\n继续？')) return;
   try {
-    const data = await post('/api/enable', { joints: [n], enable: enable });
+    const data = await post('/api/setenable', { joints: [n], enabled: enable });
     toast((data.label || ('J' + n)) + (enable ? ' 已使能' : ' 已失能'), enable ? 'ok' : 'err');
     render(data);
   } catch (err) {
@@ -1007,20 +1007,20 @@ async function toggleEnable(n) {
   }
 }
 
-async function goHomeAll() {
+async function moveAllHome() {
   const joints = (state.data && state.data.joints || []);
   if (!joints.length) { toast('还没读到关节状态', 'err'); return; }
   const j3 = joints.find(j => j.n === 3);
   const j4 = joints.find(j => j.n === 4);
   const j3Moving = !!(j3 && j3.enabled);
   const j4Moving = !!(j4 && j4.enabled);
-  const j4OffRest = !!(j4 && j4.deg !== null && Math.abs(j4.deg - j4.homeDeg) > 0.5);
+  const j4OffRest = !!(j4 && j4.displayDeg !== null && Math.abs(j4.displayDeg - j4.homeDeg) > 0.5);
   const j4NeedsOpen = j4OffRest && j4Moving && j3Moving && state.data.j4Clear === false;
   const staged = j4OffRest && j4Moving && j3Moving;
   const openDeg = state.data.j4OpenDeg === undefined ? 155 : state.data.j4OpenDeg;
   const lines = joints.map(j => {
     const target = Math.max(j.lo, Math.min(j.hi, j.homeDeg));
-    const cur = j.deg === null ? '--' : j.deg.toFixed(2) + '°';
+    const cur = j.displayDeg === null ? '--' : j.displayDeg.toFixed(2) + '°';
     if (!j.enabled) return '  J' + j.n + '  ' + cur + '  →  跳过（已失能）';
     if (j.n === 4) return '  J4  ' + cur + '  →  ' + target.toFixed(1) + '°' +
       (staged ? '  （等 J3 让开后回零）' : '');
@@ -1049,7 +1049,7 @@ async function goHomeAll() {
     ? (j4NeedsOpen ? '回零点：J3 先让开，再让 J4 归零，最后收 J3' : '回零点：先让 J4 归零，再收 J3')
     : '全部回零点中…', 'ok', 30000);
   try {
-    const data = await post('/api/homeall', {});
+    const data = await post('/api/movehome', {});
     const skipped = (data.skipped || []);
     toast((skipped.length ? '已回零点，跳过 J' + skipped.join(', J') + '（失能）' : '已回零点') +
           (staged ? '，J4 已归零后 J3 才收回' : ''), 'ok');
@@ -1063,7 +1063,7 @@ async function goHomeAll() {
   }
 }
 
-async function goHome(n) {
+async function moveToHome(n) {
   const j = (state.data && state.data.joints || []).find(x => x.n === n);
   if (!j) return;
   const target = Math.max(j.lo, Math.min(j.hi, j.homeDeg));
@@ -1073,20 +1073,20 @@ async function goHome(n) {
   moveTo(n, target);
 }
 
-async function applyHome(joints, isFullArm) {
+async function applyHomeOffset(joints, isWholeArm) {
   const rows = [];
   for (const n of joints) {
     const j = (state.data && state.data.joints || []).find(x => x.n === n);
-    if (!j || j.deg === null) { toast('还没读到 J' + n + ' 的角度', 'err'); return; }
-    rows.push({ n, deg: j.deg, lo: j.lo, hi: j.hi, base: j.homeDeg });
+    if (!j || j.displayDeg === null) { toast('还没读到 J' + n + ' 的角度', 'err'); return; }
+    rows.push({ n, displayDeg: j.displayDeg, lo: j.lo, hi: j.hi, base: j.homeDeg });
   }
   const text = rows.map(r =>
-    'J' + r.n + '：当前 ' + r.deg.toFixed(2) + '°　→　写完后显示 ' + r.base.toFixed(1) + '°'
+    'J' + r.n + '：当前 ' + r.displayDeg.toFixed(2) + '°　→　写完后显示 ' + r.base.toFixed(1) + '°'
   ).join('\n');
-  const title = isFullArm
+  const title = isWholeArm
     ? '把整臂此刻的姿态定义成六个关节的基准角（CAN 0x15，逐个写 EEPROM）？'
     : '把当前姿态定义成关节基准角（CAN 0x15，写 EEPROM）？';
-  const pose = isFullArm
+  const pose = isWholeArm
     ? '整臂必须此刻就停在原点姿态：J1 0° · J2 -75° · J3 180° · J4/J5/J6 0°。\n' +
       '只要有一个关节不在位，六个读数会一起错位，而且没法撤销。\n\n'
     : '前提：关节此刻必须已经摆在它的基准姿态上。\n' +
@@ -1095,11 +1095,11 @@ async function applyHome(joints, isFullArm) {
                '写完后面板读数会跳到上面的基准值，限位不变。\n' +
                '不动编码器标定表、不动电流、不动 PID，电机会保持不动。\n' +
                '摆错姿态点下去只能重新摆正再写一次。继续？')) return;
-  if (isFullArm && !confirm('最后确认：J1~J6 六个关节的零点会一起被覆盖，写进 EEPROM，没有撤销。\n\n' +
+  if (isWholeArm && !confirm('最后确认：J1~J6 六个关节的零点会一起被覆盖，写进 EEPROM，没有撤销。\n\n' +
                             '如果不是要整臂重定零，请点「取消」，改用逐个关节的按钮。')) return;
   try {
-    await post('/api/home', { joints: joints });
-    toast(isFullArm ? '六个关节零点已写入' : ('J' + joints.join(', J') + ' 零点已写入'), 'ok');
+    await post('/api/applyhomeoffset', { joints: joints });
+    toast(isWholeArm ? '六个关节零点已写入' : ('J' + joints.join(', J') + ' 零点已写入'), 'ok');
     poll();
   } catch (err) {
     toast(String(err.message), 'err');
@@ -1134,7 +1134,7 @@ async function applyParam(name, input) {
     if (!ok) return;
   }
   try {
-    await post('/api/param', { joints: joints, name: name, value: value });
+    await post('/api/setparam', { joints: joints, name: name, value: value });
     toast(name + ' = ' + value + ' 已写入 ' + joints.join(','), 'ok');
     input.value = value;
     markDirty(input, false);
@@ -1181,8 +1181,8 @@ function buildParamRows(spec) {
 }
 
 function renderKpis(data) {
-  const alive = data.joints.filter(j => j.deg !== null).length;
-  const over = data.joints.filter(j => Math.abs(j.over) > 1e-6).length;
+  const alive = data.joints.filter(j => j.displayDeg !== null).length;
+  const over = data.joints.filter(j => Math.abs(j.overDeg) > 1e-6).length;
   const disabled = data.joints.filter(j => !j.enabled).length;
 
   const aliveEl = document.getElementById('kpiAlive');
@@ -1235,23 +1235,23 @@ function render(data) {
   for (const j of data.joints) {
     const ref = state.cards[j.n];
     if (!ref) continue;
-    const over = Math.abs(j.over) > 1e-6;
+    const over = Math.abs(j.overDeg) > 1e-6;
     ref.card.classList.toggle('over', over);
     ref.card.classList.toggle('disabled', !j.enabled);
     ref.meta.textContent = '减速比 ' + j.reduction + (j.inverse ? ' · 反向' : ' · 正向');
     ref.tagen.textContent = j.enabled ? '使能' : '失能';
     ref.tagen.className = 'tag ' + (j.enabled ? 'on' : 'off');
     ref.tagover.style.display = over ? '' : 'none';
-    ref.deg.textContent = fmt(j.deg, 2);
-    ref.raw.textContent = 'raw ' + fmt(j.raw, 2);
+    ref.displayDeg.textContent = fmt(j.displayDeg, 2);
+    ref.firmwareDeg.textContent = 'raw ' + fmt(j.firmwareDeg, 2);
     ref.lo.textContent = fmt(j.lo, 1);
     ref.hi.textContent = fmt(j.hi, 1);
     ref.home.textContent = 'L ' + fmt(j.homeDeg, 1);
     ref.toggleen.textContent = j.enabled ? '失能' : '使能';
     ref.toggleen.className = j.enabled ? 'danger' : 'home';
 
-    ref.over.textContent = over ? ('超出限位 ' + j.over.toFixed(2) + ' deg，点「回零点」拉回可动范围') : '';
-    ref.over.style.display = over ? '' : 'none';
+    ref.overNote.textContent = over ? ('超出限位 ' + j.overDeg.toFixed(2) + ' deg，点「回零点」拉回可动范围') : '';
+    ref.overNote.style.display = over ? '' : 'none';
     ref.offnote.style.display = j.enabled ? 'none' : '';
     if (j.n === 4) {
       const gap = state.data ? state.data.j3Gap : null;
@@ -1273,9 +1273,9 @@ function render(data) {
 
     ref.zone.style.left = '0%';
     ref.zone.style.right = '0%';
-    if (j.deg !== null) {
+    if (j.displayDeg !== null) {
       const span = j.hi - j.lo || 1;
-      const pos = Math.max(0, Math.min(100, (j.deg - j.lo) / span * 100));
+      const pos = Math.max(0, Math.min(100, (j.displayDeg - j.lo) / span * 100));
       ref.cursor.style.left = pos + '%';
     }
 
@@ -1283,7 +1283,7 @@ function render(data) {
     ref.range.max = j.hi;
     ref.range.disabled = !connected;
     if (!state.dragging.has(j.n)) {
-      const value = j.deg === null ? Math.max(j.lo, Math.min(j.hi, j.homeDeg)) : j.deg;
+      const value = j.displayDeg === null ? Math.max(j.lo, Math.min(j.hi, j.homeDeg)) : j.displayDeg;
       ref.range.value = Math.max(j.lo, Math.min(j.hi, value));
       ref.rangeval.textContent = parseFloat(ref.range.value).toFixed(1) + ' deg';
     }
@@ -1353,22 +1353,22 @@ document.getElementById('btnReconnect').addEventListener('click', async () => {
   try { await post('/api/reconnect', {}); toast('正在重新连接', 'ok'); schedulePoll(1200); }
   catch (err) { toast(String(err.message), 'err'); }
 });
-document.getElementById('btnGoHomeAll').addEventListener('click', goHomeAll);
+document.getElementById('btnGoHomeAll').addEventListener('click', moveAllHome);
 document.getElementById('btnEnable').addEventListener('click', async () => {
-  try { await post('/api/enable', { enable: true }); toast('全部关节已使能', 'ok'); poll(); }
+  try { await post('/api/setenable', { enabled: true }); toast('全部关节已使能', 'ok'); poll(); }
   catch (err) { toast(String(err.message), 'err'); }
 });
 document.getElementById('btnDisable').addEventListener('click', async () => {
   if (!confirm('全部失能？\n\n六个关节同时卸力，机械臂会整体垮下来。\n' +
                '只想让单个关节卸力，用卡片上的「失能」按钮。继续？')) return;
-  try { await post('/api/enable', { enable: false }); toast('全部关节已失能', 'err'); poll(); }
+  try { await post('/api/setenable', { enabled: false }); toast('全部关节已失能', 'err'); poll(); }
   catch (err) { toast(String(err.message), 'err'); }
 });
 document.getElementById('btnResetCoords').addEventListener('click', async () => {
   if (!confirm('把显示偏移全部清零？\n\n只改面板显示，不向设备发任何指令。\n' +
                '清零后角度读数就是固件原始值，做过写零点的关节会整体跳一段，' +
                '如果跳到限位外就会标红。')) return;
-  try { await post('/api/resetcoords', {}); toast('显示偏移已清零', 'ok'); poll(); }
+  try { await post('/api/cleardisplayoffset', {}); toast('显示偏移已清零', 'ok'); poll(); }
   catch (err) { toast(String(err.message), 'err'); }
 });
 document.getElementById('btnPoseFill').addEventListener('click', fillPoseInputs);
@@ -1489,12 +1489,12 @@ function renderPose(joints) {
   const raws = [];
   for (let n = 1; n <= 6; n++) {
     const j = joints && joints.find(v => v.n === n);
-    if (!j || j.deg === null) {
+    if (!j || j.displayDeg === null) {
       for (const key of ['x', 'y', 'z', 'a', 'b', 'c']) poseNode(key).textContent = '--';
       state.pose = null;
       return;
     }
-    raws.push(j.raw);
+    raws.push(j.firmwareDeg);
   }
   const { p, R } = solveKinFk(raws);
   const [a, b, c] = kinRpy(R);
@@ -1527,7 +1527,7 @@ async function movePose() {
                '固件自己逆解并按关节限位筛解，六轴插补过去，中途停不下来。\n' +
                '这一步会让整臂进入使能状态（固件 IsEnabled），失能状态下不能联动。')) return;
   try {
-    const res = await post('/api/movel', {
+    const res = await post('/api/movepose', {
       x: vals[0], y: vals[1], z: vals[2], a: vals[3], b: vals[4], c: vals[5],
     });
     toast(res.message || '已下发', 'ok');
@@ -1760,7 +1760,7 @@ function updateTeachDrag(event) {
   const sign = (mirror.urdf ? kUrdfSign : kFkSign)[teach.joint] || 1;
   const raw = teach.startRaw + (delta * 180 / Math.PI) / sign;
   const joint = jointInfo(teach.joint);
-  const offset = joint ? joint.offset : 0;
+  const offset = joint ? joint.displayOffset : 0;
   const lo = (joint ? joint.lo : -180) - offset;
   const hi = (joint ? joint.hi : 180) - offset;
   mirror.target[teach.joint] = Math.max(lo, Math.min(hi, raw));
@@ -1773,8 +1773,8 @@ function updateTeachDrag(event) {
 function updateTeachHud() {
   if (teach.joint < 0) { showTeachHud(''); return; }
   const joint = jointInfo(teach.joint);
-  const offset = joint ? joint.offset : 0;
-  const actual = joint && joint.raw !== null ? joint.raw.toFixed(1) : '--';
+  const offset = joint ? joint.displayOffset : 0;
+  const actual = joint && joint.firmwareDeg !== null ? joint.firmwareDeg.toFixed(1) : '--';
   showTeachHud('J' + (teach.joint + 1) + ' <b>' +
                (mirror.target[teach.joint] + offset).toFixed(1) + '°</b>' +
                ' · 实测 ' + actual + '°');
@@ -1792,14 +1792,14 @@ async function flushTeach() {
     const joint = jointInfo(index);
     return {
       joint: index + 1,
-      deg: mirror.target[index] + (joint ? joint.offset : 0),
-      speedDeg: kTeachSpeedDeg,
+      targetDeg: mirror.target[index] + (joint ? joint.displayOffset : 0),
+      degPerSec: kTeachSpeedDeg,
     };
   });
   teach.pending.clear();
   teach.busy = true;
   try {
-    await post('/api/move', { targets: targets, fast: true });
+    await post('/api/movejoints', { targets: targets, skipReadback: true });
   } catch (err) {
     const message = String(err.message || err);
     const now = Date.now();
@@ -1810,9 +1810,9 @@ async function flushTeach() {
     }
     for (const item of targets) {
       const joint = state.data && state.data.joints.find(x => x.n === item.joint);
-      if (joint && isFinite(joint.raw)) {
-        mirror.target[item.joint - 1] = joint.raw;
-        mirror.current[item.joint - 1] = joint.raw;
+      if (joint && isFinite(joint.firmwareDeg)) {
+        mirror.target[item.joint - 1] = joint.firmwareDeg;
+        mirror.current[item.joint - 1] = joint.firmwareDeg;
       }
     }
     teach.pending.clear();
@@ -2569,19 +2569,19 @@ function updateMirror(joints, offline) {
 function refreshMirrorFromJoints(joints) {
   for (const joint of joints) {
     const index = joint.n - 1;
-    if (index < 0 || index > 5 || !Number.isFinite(joint.raw)) continue;
+    if (index < 0 || index > 5 || !Number.isFinite(joint.firmwareDeg)) continue;
     if (teach.joint === index) continue;
     if (teach.holdJoint === index && Date.now() < teach.holdUntil) {
-      if (Math.abs(joint.raw - mirror.target[index]) > 1.0) continue;
+      if (Math.abs(joint.firmwareDeg - mirror.target[index]) > 1.0) continue;
       teach.holdJoint = -1;
     }
-    mirror.target[index] = joint.raw;
+    mirror.target[index] = joint.firmwareDeg;
   }
 }
 
 buildCards();
 buildParamJoints();
-buildHomeButtons();
+buildHomeOffsetButtons();
 buildRgbControls();
 initSplitter();
 initMirror();
