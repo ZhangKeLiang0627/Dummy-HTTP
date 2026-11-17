@@ -582,6 +582,20 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def sendUrdfAsset(self, relative):
+        root = os.path.realpath(os.path.join(kHomeDir, 'urdf'))
+        target = os.path.realpath(os.path.join(root, relative))
+        if not target.startswith(root + os.sep):
+            self.sendJson(dict(ok=False, error='forbidden'), 403)
+            return
+        lower = target.lower()
+        if lower.endswith('.urdf'):
+            self.sendFile(target, 'application/xml; charset=utf-8')
+        elif lower.endswith('.stl'):
+            self.sendFile(target, 'application/octet-stream')
+        else:
+            self.sendJson(dict(ok=False, error='unsupported asset'), 415)
+
     def do_GET(self):
         path = self.path.split('?')[0].rstrip('/') or '/'
         if path in ('/', '/index.html'):
@@ -595,6 +609,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == '/model.bin':
             self.sendFile(os.path.join(kHomeDir, 'panel_model.bin'), 'application/octet-stream')
+            return
+        if path.startswith('/urdf/'):
+            self.sendUrdfAsset(path[len('/urdf/'):])
             return
         self.sendJson(dict(ok=False, error='not found'), 404)
 

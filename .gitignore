@@ -5,3 +5,4 @@ panel.log
 panel_joints.json
 panel_params.json
 *.bak
+urdf/meshes/

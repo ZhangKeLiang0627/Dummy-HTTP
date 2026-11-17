@@ -1241,6 +1241,11 @@ function solveFk(rawDeg) {
 }
 
 const kMirrorHome = { azimuth: 42, elevation: 15, radius: 0.92, focus: [0.03, 0, 0.26] };
+const kMirrorHomeUrdf = { azimuth: 40, elevation: 12, radius: 0.98, focus: [0.02, 0, 0.17] };
+
+function mirrorViewHome() {
+  return mirror.urdf ? kMirrorHomeUrdf : kMirrorHome;
+}
 const kModelHome = [0, 0, 0, 0, 0, 0];
 
 const kModelUrl = '/model.bin';
@@ -1270,6 +1275,7 @@ const mirror = {
   nodes: [],
   proxy: [],
   model: null,
+  urdf: null,
   azimuth: kMirrorHome.azimuth,
   elevation: kMirrorHome.elevation,
   radius: kMirrorHome.radius,
@@ -1453,7 +1459,7 @@ function updateTeachDrag(event) {
   let delta = teachAngleOf(point) - teach.startAngle;
   while (delta > Math.PI) delta -= Math.PI * 2;
   while (delta < -Math.PI) delta += Math.PI * 2;
-  const sign = kFkSign[teach.joint] || 1;
+  const sign = (mirror.urdf ? kUrdfSign : kFkSign)[teach.joint] || 1;
   const raw = teach.startRaw + (delta * 180 / Math.PI) / sign;
   const joint = jointInfo(teach.joint);
   const offset = joint ? joint.offset : 0;
@@ -1793,7 +1799,195 @@ function attachArmModel(buffer, armBase) {
   return true;
 }
 
+const kUrdfBase = '/urdf/';
+const kUrdfRobot = 'URDFDummy4.urdf';
+const kUrdfJointNames = ['Joint1', 'Joint2', 'Joint3', 'Join4', 'Joint5', 'Joint6'];
+const kUrdfSign = [-1, 1, 1, 1, -1, 1];
+const kUrdfOffset = [0, -72, -163, -180, -180, 0];
+
+function urdfVec(text, fallback) {
+  if (!text) return fallback.slice();
+  const parts = text.trim().split(/\s+/).map(Number);
+  return parts.length === 3 && parts.every(n => Number.isFinite(n)) ? parts : fallback.slice();
+}
+
+function rpyQuaternion(rpy) {
+  return new THREE.Quaternion().setFromEuler(
+    new THREE.Euler(rpy[0], rpy[1], rpy[2], 'ZYX')
+  );
+}
+
+function parseStlBinary(buffer) {
+  if (buffer.byteLength < 84) return null;
+  const view = new DataView(buffer);
+  const triangles = view.getUint32(80, true);
+  if (triangles === 0 || buffer.byteLength !== 84 + triangles * 50) return null;
+  const positions = new Float32Array(triangles * 9);
+  let offset = 84;
+  for (let i = 0; i < triangles; i++) {
+    offset += 12;
+    for (let v = 0; v < 9; v++) {
+      positions[i * 9 + v] = view.getFloat32(offset, true);
+      offset += 4;
+    }
+    offset += 2;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  return geometry;
+}
+
+function readUrdfRobot(doc) {
+  const robot = doc.querySelector('robot');
+  if (!robot) return null;
+  const visuals = {};
+  const joints = [];
+  for (const el of robot.children) {
+    if (el.tagName === 'link') {
+      const name = el.getAttribute('name');
+      visuals[name] = [];
+      for (const visualEl of el.children) {
+        if (visualEl.tagName !== 'visual') continue;
+        let file = null, xyz = [0, 0, 0], rpy = [0, 0, 0], color = [0.7, 0.72, 0.76, 1];
+        for (const node of visualEl.children) {
+          if (node.tagName === 'origin') {
+            xyz = urdfVec(node.getAttribute('xyz'), [0, 0, 0]);
+            rpy = urdfVec(node.getAttribute('rpy'), [0, 0, 0]);
+          } else if (node.tagName === 'geometry') {
+            const meshEl = node.querySelector('mesh');
+            if (meshEl) file = meshEl.getAttribute('filename');
+          } else if (node.tagName === 'material') {
+            const colorEl = node.querySelector('color');
+            if (colorEl) color = urdfVec(colorEl.getAttribute('rgba'), color);
+          }
+        }
+        if (file) visuals[name].push({ file, xyz, rpy, color });
+      }
+    } else if (el.tagName === 'joint') {
+      let xyz = [0, 0, 0], rpy = [0, 0, 0], axis = [0, 0, 1], parent = null, child = null;
+      for (const node of el.children) {
+        if (node.tagName === 'origin') {
+          xyz = urdfVec(node.getAttribute('xyz'), [0, 0, 0]);
+          rpy = urdfVec(node.getAttribute('rpy'), [0, 0, 0]);
+        } else if (node.tagName === 'axis') {
+          axis = urdfVec(node.getAttribute('xyz'), [0, 0, 1]);
+        } else if (node.tagName === 'parent') {
+          parent = node.getAttribute('link');
+        } else if (node.tagName === 'child') {
+          child = node.getAttribute('link');
+        }
+      }
+      if (parent && child) {
+        joints.push({ name: el.getAttribute('name'), parent, child, xyz, rpy, axis });
+      }
+    }
+  }
+  return { visuals, joints };
+}
+
+async function loadUrdfModel() {
+  const response = await fetch(kUrdfBase + kUrdfRobot, { cache: 'no-store' });
+  if (!response.ok) return false;
+  const doc = new DOMParser().parseFromString(await response.text(), 'application/xml');
+  const robot = readUrdfRobot(doc);
+  if (!robot || !robot.joints.length) return false;
+
+  const geometries = {};
+  const files = new Set();
+  for (const list of Object.values(robot.visuals)) {
+    for (const visual of list) files.add(visual.file);
+  }
+  await Promise.all([...files].map(async file => {
+    const relative = file.replace(/^package:\/\/[^/]+\//, '');
+    const res = await fetch(kUrdfBase + relative, { cache: 'no-store' });
+    if (!res.ok) return;
+    const geometry = parseStlBinary(await res.arrayBuffer());
+    if (geometry) geometries[file] = geometry;
+  }));
+  if (!Object.keys(geometries).length) return false;
+
+  const root = new THREE.Group();
+  const jointNodes = {};
+  const byParent = {};
+  for (const joint of robot.joints) {
+    (byParent[joint.parent] = byParent[joint.parent] || []).push(joint);
+  }
+  const childLinks = new Set(robot.joints.map(joint => joint.child));
+  const rootLinks = Object.keys(robot.visuals).filter(name => !childLinks.has(name));
+
+  const buildLink = (name, parentObject) => {
+    const group = new THREE.Group();
+    parentObject.add(group);
+    for (const visual of robot.visuals[name] || []) {
+      const geometry = geometries[visual.file];
+      if (!geometry) continue;
+      const material = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(visual.color[0], visual.color[1], visual.color[2]),
+        metalness: 0.6, roughness: 0.42, side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.set(visual.xyz[0], visual.xyz[1], visual.xyz[2]);
+      mesh.quaternion.copy(rpyQuaternion(visual.rpy));
+      mesh.frustumCulled = false;
+      group.add(mesh);
+    }
+    for (const joint of byParent[name] || []) {
+      const node = new THREE.Object3D();
+      node.position.set(joint.xyz[0], joint.xyz[1], joint.xyz[2]);
+      const originQuat = rpyQuaternion(joint.rpy);
+      node.quaternion.copy(originQuat);
+      group.add(node);
+      jointNodes[joint.name] = {
+        node, originQuat, parentGroup: group, xyz: joint.xyz,
+        axis: new THREE.Vector3(joint.axis[0], joint.axis[1], joint.axis[2]).normalize(),
+      };
+      buildLink(joint.child, node);
+    }
+  };
+  for (const name of rootLinks) buildLink(name, root);
+
+  mirror.scene.add(root);
+  mirror.urdf = { root, joints: jointNodes, quat: new THREE.Quaternion() };
+  for (const proxy of mirror.proxy) proxy.visible = false;
+  applyUrdfJoints(mirror.current);
+  bindTeachRingsToUrdf();
+  resetMirrorView();
+  return true;
+}
+
+function bindTeachRingsToUrdf() {
+  const urdf = mirror.urdf;
+  if (!urdf || !teach.rings.length) return;
+  for (let i = 0; i < 6; i++) {
+    const joint = urdf.joints[kUrdfJointNames[i]];
+    const ring = teach.rings[i];
+    if (!joint || !ring) continue;
+    joint.parentGroup.add(ring);
+    ring.position.set(joint.xyz[0], joint.xyz[1], joint.xyz[2]);
+    ring.quaternion.copy(joint.originQuat);
+  }
+}
+
+function applyUrdfJoints(degValues) {
+  const urdf = mirror.urdf;
+  if (!urdf) return;
+  for (let i = 0; i < 6; i++) {
+    const joint = urdf.joints[kUrdfJointNames[i]];
+    if (!joint) continue;
+    const angle = (kUrdfSign[i] * degValues[i] + kUrdfOffset[i]) * Math.PI / 180;
+    urdf.quat.setFromAxisAngle(joint.axis, angle);
+    joint.node.quaternion.copy(joint.originQuat).multiply(urdf.quat);
+  }
+}
+
 async function loadArmModel() {
+  try {
+    if (await loadUrdfModel()) return;
+  } catch (err) {
+    console.warn('urdf model skipped:', err.message);
+  }
   try {
     const response = await fetch(kModelUrl, { cache: 'no-store' });
     if (!response.ok) return;
@@ -1937,12 +2131,13 @@ function panMirrorFocus(dx, dy) {
 }
 
 function resetMirrorView() {
-  mirror.azimuth = kMirrorHome.azimuth;
-  mirror.elevation = kMirrorHome.elevation;
-  mirror.radius = kMirrorHome.radius;
+  const home = mirrorViewHome();
+  mirror.azimuth = home.azimuth;
+  mirror.elevation = home.elevation;
+  mirror.radius = home.radius;
   mirror.spinAzimuth = 0;
   mirror.spinElevation = 0;
-  mirror.focus.set(kMirrorHome.focus[0], kMirrorHome.focus[1], kMirrorHome.focus[2]);
+  mirror.focus.set(home.focus[0], home.focus[1], home.focus[2]);
 }
 
 function bindMirrorPointer(canvas) {
@@ -2019,9 +2214,15 @@ function tickMirror() {
   for (let i = 0; i < 6; i++) {
     if (teach.joint === i) mirror.current[i] = mirror.target[i];
     else mirror.current[i] += (mirror.target[i] - mirror.current[i]) * 0.3;
-    mirror.qz.setFromAxisAngle(mirror.axisZ, fkJointAngle(mirror.current[i], i) * Math.PI / 180);
-    mirror.qx.setFromAxisAngle(mirror.axisX, kFkDhAlpha[i] * Math.PI / 180);
-    mirror.nodes[i].quaternion.copy(mirror.qz).multiply(mirror.qx);
+  }
+  if (mirror.urdf) {
+    applyUrdfJoints(mirror.current);
+  } else {
+    for (let i = 0; i < 6; i++) {
+      mirror.qz.setFromAxisAngle(mirror.axisZ, fkJointAngle(mirror.current[i], i) * Math.PI / 180);
+      mirror.qx.setFromAxisAngle(mirror.axisX, kFkDhAlpha[i] * Math.PI / 180);
+      mirror.nodes[i].quaternion.copy(mirror.qz).multiply(mirror.qx);
+    }
   }
   if (!mirror.dragging) {
     if (Math.abs(mirror.spinAzimuth) > 0.03 || Math.abs(mirror.spinElevation) > 0.03) {
