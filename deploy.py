@@ -46,6 +46,49 @@ def run(client, command, timeout=25):
     return stdout.channel.recv_exit_status(), out, err
 
 
+def ensureRemoteDir(sftp, path):
+    current = ''
+    for part in path.strip('/').split('/'):
+        current += '/' + part
+        try:
+            sftp.stat(current)
+        except IOError:
+            sftp.mkdir(current)
+
+
+def remoteSizeOf(sftp, path):
+    try:
+        return sftp.stat(path).st_size
+    except IOError:
+        return -1
+
+
+def uploadTree(sftp, localRoot, remoteRoot, suffixes):
+    ensureRemoteDir(sftp, remoteRoot)
+    uploaded = 0
+    skipped = 0
+    sentBytes = 0
+    for dirPath, _, fileNames in os.walk(localRoot):
+        for fileName in sorted(fileNames):
+            if not fileName.lower().endswith(suffixes):
+                continue
+            localPath = os.path.join(dirPath, fileName)
+            relPath = os.path.relpath(localPath, localRoot).replace(os.sep, '/')
+            remotePath = remoteRoot + '/' + relPath
+            ensureRemoteDir(sftp, os.path.dirname(remotePath))
+            size = os.path.getsize(localPath)
+            if remoteSizeOf(sftp, remotePath) == size:
+                skipped += 1
+                continue
+            with open(localPath, 'rb') as handle:
+                payload = handle.read()
+            with sftp.open(remotePath, 'wb') as handle:
+                handle.write(payload)
+            uploaded += 1
+            sentBytes += size
+    return uploaded, skipped, sentBytes
+
+
 def main():
     if not PASSWORD:
         sys.exit('DUMMY_VM_PASSWORD 未设置：写进 panel_vm.env 或导出环境变量')
@@ -60,6 +103,10 @@ def main():
         with sftp.open(REMOTE_DIR + '/' + name, 'wb') as handle:
             handle.write(payload)
         print('uploaded %s (%d bytes)' % (name, len(payload)))
+    uploaded, skipped, sentBytes = uploadTree(sftp, os.path.join(LOCAL, 'urdf'),
+                                              REMOTE_DIR + '/urdf', ('.urdf', '.stl'))
+    print('uploaded urdf tree: %d file(s), %.1f MB (%d unchanged skipped)'
+          % (uploaded, sentBytes / 1048576.0, skipped))
     sftp.close()
 
     run(client, 'pkill -f "panel/server.py" || true')
