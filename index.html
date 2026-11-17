@@ -318,6 +318,46 @@
   .chip.on { background: rgba(59,130,246,.18); border-color: var(--accent); color: var(--accent2); }
   .chip.offline { opacity: .35; pointer-events: none; }
 
+  .rgb-box { padding: 18px; }
+  .rgb-row { display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: center; column-gap: 14px; }
+  .rgb-row + .rgb-row { margin-top: 16px; }
+  .rgb-label { font-size: 12px; color: var(--dim2); letter-spacing: .8px; }
+  .rgb-switchline { display: flex; align-items: center; gap: 13px; }
+  .switch { position: relative; display: inline-flex; width: 54px; height: 30px; flex: none; cursor: pointer; }
+  .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+  .switch-track {
+    position: relative; flex: 1; border-radius: 999px;
+    background: #1a2130; border: 1px solid var(--line2);
+    transition: background .2s ease, border-color .2s ease, box-shadow .2s ease;
+  }
+  .switch-track::after {
+    content: ''; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
+    border-radius: 50%; background: #6b7a93;
+    box-shadow: 0 1px 3px rgba(0,0,0,.5);
+    transition: transform .22s cubic-bezier(.34,1.4,.64,1), background .2s ease;
+  }
+  .switch:hover .switch-track { border-color: #4a5872; }
+  .switch input:checked + .switch-track {
+    background: linear-gradient(135deg, #1e40af, #3b82f6);
+    border-color: #60a5fa;
+    box-shadow: 0 0 14px rgba(59,130,246,.45), inset 0 0 8px rgba(96,165,250,.25);
+  }
+  .switch input:checked + .switch-track::after { transform: translateX(24px); background: #f8fbff; }
+  .switch input:focus-visible + .switch-track { outline: 2px solid var(--accent2); outline-offset: 3px; }
+  .switch input:disabled { cursor: not-allowed; }
+  .switch input:disabled + .switch-track { opacity: .4; box-shadow: none; }
+  .rgb-state { font-size: 12px; color: var(--dim2); letter-spacing: .4px; transition: color .2s; }
+  .rgb-state.on { color: var(--accent2); }
+  .rgb-chip { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; }
+  .rgb-chip:hover { border-color: #4a5872; color: var(--text); }
+  .rgb-chip.on:hover { border-color: var(--accent2); }
+  .rgb-dot {
+    width: 10px; height: 10px; border-radius: 50%; flex: none;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.14);
+    transition: filter .15s;
+  }
+  .rgb-chip.on .rgb-dot { filter: brightness(1.2) saturate(1.15); }
+
   .checkline { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--dim); cursor: pointer; }
   .checkline input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
 
@@ -464,25 +504,20 @@
 </section>
 
 <section>
-  <h2>RGB 灯环 <span class="count">robot.set_rgb_enable · robot.set_rgb_mode · WS2812 ×12</span></h2>
-  <div class="panel-box">
-    <p class="hint">
-      灯环挂在主控 <code>TIM5_CH4</code> 上，12 颗 WS2812，由固件里的 <code>RGBTask</code> 每 30 ms 刷一帧。
-      固件只暴露<b>开关和模式</b>，<b>没有任意颜色接口</b>：颜色是固件里写死的六种模式，要别的颜色只能改固件重烧。
-    </p>
-    <p class="hint">
-      两个值都是主控内存变量，断电不保留；固件也没有读回接口（<code>GetRGBEnabled</code> / <code>GetRGBMode</code>
-      没有注册进协议），所以这里显示的是面板最后一次下发的值，不是从设备读回来的。
-    </p>
-    <div class="row">
-      <label class="checkline"><input type="checkbox" id="rgbEnable"> 启用 RGB</label>
+  <h2>RGB 灯环 <span class="count">WS2812 ×12</span></h2>
+  <div class="panel-box rgb-box">
+    <div class="rgb-row">
+      <span class="rgb-label">启用</span>
+      <div class="rgb-switchline">
+        <label class="switch">
+          <input type="checkbox" id="rgbEnable">
+          <span class="switch-track"></span>
+        </label>
+        <span class="rgb-state" id="rgbState">已关闭</span>
+      </div>
     </div>
-    <p class="hint" style="margin:10px 0 0">
-      关掉只会让 <code>RGBTask</code> 停止调用模式函数，灯停在最后一帧——
-      <b>固件发不出真正的熄灭帧</b>：<code>Run()</code> 的 switch 里没有 <code>ALLOff</code> 分支，落到 default 直接 return。
-    </p>
-    <div class="row" style="margin-top:12px">
-      <span class="hint" style="margin:0;width:42px">模式</span>
+    <div class="rgb-row">
+      <span class="rgb-label">模式</span>
       <div class="chips" id="rgbModes"></div>
     </div>
   </div>
@@ -810,7 +845,14 @@ function buildHomeButtons() {
   if (allButton) allButton.addEventListener('click', () => applyHome(kJoints, true));
 }
 
-const kRgbModes = ['彩虹', '呼吸', '闪烁', '全红', '全绿', '全蓝'];
+const kRgbModes = [
+  { label: '彩虹', dot: 'conic-gradient(from 0deg, #ef4444, #f59e0b, #22c55e, #06b6d4, #3b82f6, #a855f7, #ef4444)' },
+  { label: '呼吸', dot: 'radial-gradient(circle, #ffffff 0 45%, rgba(255,255,255,.12) 72%)' },
+  { label: '闪烁', dot: 'radial-gradient(circle, #ffffff 0 32%, rgba(255,255,255,.85) 33% 60%, rgba(255,255,255,.1) 61%)' },
+  { label: '全红', dot: '#ef4444' },
+  { label: '全绿', dot: '#22c55e' },
+  { label: '全蓝', dot: '#3b82f6' },
+];
 const kRgbStoreKey = 'dummy.rgb';
 const rgbState = { enable: false, mode: 0 };
 
@@ -827,6 +869,9 @@ function loadRgbState() {
 
 function paintRgbControls() {
   document.getElementById('rgbEnable').checked = rgbState.enable;
+  const stateLabel = document.getElementById('rgbState');
+  stateLabel.textContent = rgbState.enable ? '已开启' : '已关闭';
+  stateLabel.classList.toggle('on', rgbState.enable);
   document.querySelectorAll('#rgbModes .chip').forEach((chip, index) => {
     chip.classList.toggle('on', index === rgbState.mode);
   });
@@ -834,11 +879,14 @@ function paintRgbControls() {
 
 function buildRgbControls() {
   const wrap = document.getElementById('rgbModes');
-  kRgbModes.forEach((label, index) => {
+  kRgbModes.forEach((item, index) => {
     const chip = document.createElement('span');
-    chip.className = 'chip';
-    chip.textContent = label;
-    chip.title = 'set_rgb_mode(' + index + ')';
+    chip.className = 'chip rgb-chip';
+    const dot = document.createElement('i');
+    dot.className = 'rgb-dot';
+    dot.style.background = item.dot;
+    chip.appendChild(dot);
+    chip.appendChild(document.createTextNode(item.label));
     chip.addEventListener('click', () => {
       rgbState.mode = index;
       rgbState.enable = true;
