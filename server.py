@@ -384,6 +384,30 @@ class RobotSession:
         self.refreshAngles()
         return results
 
+    def moveToPose(self, pose):
+        x = float(pose['x'])
+        y = float(pose['y'])
+        z = float(pose['z'])
+        a = float(pose['a'])
+        b = float(pose['b'])
+        c = float(pose['c'])
+        with self.lock:
+            if self.status != 'connected':
+                raise RuntimeError('device not connected')
+            off = [n for n in sorted(kJointStatic) if not self.enabled.get(n, True)]
+            if off:
+                raise RuntimeError('%s 处于失能状态，六轴联动会带动它们。先全部使能再下发' %
+                                   ','.join('J%d' % n for n in off))
+            ok = bool(self.device.robot.move_l(x, y, z, a, b, c))
+            if ok:
+                self.device.robot.set_enable(True)
+        if not ok:
+            raise RuntimeError('固件逆解失败：目标不可达，或 8 组解全部超出关节限位')
+        self.log('move_l -> (%.1f, %.1f, %.1f) mm  rpy(%.1f, %.1f, %.1f)' % (x, y, z, a, b, c))
+        time.sleep(0.15)
+        self.refreshAngles()
+        return 'goto (%.1f, %.1f, %.1f) mm' % (x, y, z)
+
     def driveJointTo(self, n, target):
         motorSpeed = max(kMinMotorSpeed,
                          min(kMaxMotorSpeed, kJointHomeSpeedDeg / 360.0 * kJointStatic[n]['reduction']))
@@ -642,6 +666,10 @@ class Handler(BaseHTTPRequestHandler):
                 if payload.get('fast'):
                     self.sendJson(dict(ok=True))
                     return
+            elif path == '/api/movel':
+                message = session.moveToPose(payload)
+                self.sendJson(dict(ok=True, message=message, **session.snapshot()))
+                return
             elif path == '/api/jog':
                 session.moveJoints(payload.get('targets', []), True)
             elif path == '/api/enable':

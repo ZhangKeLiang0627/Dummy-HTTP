@@ -272,6 +272,10 @@
   section > h2 .count { color: var(--dim2); font-weight: 500; letter-spacing: 0; text-transform: none; font-size: 12px; }
   .panel-box { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; }
   .hint { font-size: 14px; color: var(--dim); line-height: 1.8; margin: 0 0 14px; }
+  .pose-strip { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: var(--dim); margin-bottom: 16px; align-items: baseline; }
+  .pose-strip b { font-size: 16px; color: var(--text); font-weight: 600; }
+  .pose-strip .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 2px; }
+  .pose-strip .pose-lead { font-size: 12px; color: var(--dim2); letter-spacing: .08em; }
   .hint:last-child { margin-bottom: 0; }
   .hint b { color: var(--text); font-weight: 650; }
   .hint code {
@@ -423,6 +427,42 @@
 <div class="grid" id="cards"></div>
 
 <section>
+  <h2>末端位姿 <span class="count">固件 6dof_kinematic · robot.move_l</span></h2>
+  <div class="panel-box">
+    <p class="hint">
+      正向位姿由固件同一套 DH 解出（L_BASE 109 / L_ARM 146 / L_FOREARM 115 / D_ELBOW 52 / L_WRIST 72 mm），
+      逆解不在这里算：下方只把 <b>XYZ + 欧拉角</b> 发给固件 <code>robot.move_l()</code>，
+      由固件自己出 8 组解、按关节限位筛掉不可达的、再挑关节位移最小的那组执行。
+    </p>
+    <div class="pose-strip">
+      <span class="pose-lead">当前</span>
+      <span>X <b class="mono" data-posex>--</b> mm</span>
+      <span>Y <b class="mono" data-posey>--</b> mm</span>
+      <span>Z <b class="mono" data-posez>--</b> mm</span>
+      <span class="sep"></span>
+      <span>A <b class="mono" data-posea>--</b>°</span>
+      <span>B <b class="mono" data-poseb>--</b>°</span>
+      <span>C <b class="mono" data-posec>--</b>°</span>
+    </div>
+    <div class="row">
+      <label class="field"><span>X</span><input type="number" step="1" data-gotox placeholder="mm"></label>
+      <label class="field"><span>Y</span><input type="number" step="1" data-gotoy placeholder="mm"></label>
+      <label class="field"><span>Z</span><input type="number" step="1" data-gotoz placeholder="mm"></label>
+    </div>
+    <div class="row">
+      <label class="field"><span>A</span><input type="number" step="1" data-gotoa placeholder="deg"></label>
+      <label class="field"><span>B</span><input type="number" step="1" data-gotob placeholder="deg"></label>
+      <label class="field"><span>C</span><input type="number" step="1" data-gotoc placeholder="deg"></label>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button id="btnPoseFill">取当前位姿</button>
+      <button id="btnPoseMove" class="primary">移动到此位姿</button>
+      <span class="hint" style="margin:0">六轴关节插补联动，中途不停；J3/J4 干涉规则由固件限位把守，这里不做额外拦截</span>
+    </div>
+  </div>
+</section>
+
+<section>
   <h2>零点写入 <span class="count">apply_home_offset · 逐关节 / 整臂 · CAN 0x15</span></h2>
   <div class="panel-box" style="border-color:#1d4d2a">
     <p class="hint">
@@ -538,6 +578,8 @@ const state = {
   paramJoints: new Set([1, 2, 3, 4, 5, 6]),
   dragging: new Set(),
   busy: false,
+  pose: null,
+  poseRefs: null,
 };
 const kParamLabels = {
   current_limit: ['电流限幅', 'A', 'OVERLOAD 阈值，1A 是出厂值'],
@@ -1046,6 +1088,7 @@ function render(data) {
   if (teachButton) teachButton.disabled = !connected;
 
   renderKpis(data);
+  renderPose(connected ? data.joints : null);
   updateMirror(connected ? data.joints : null, !connected);
 
   for (const j of data.joints) {
@@ -1187,6 +1230,8 @@ document.getElementById('btnResetCoords').addEventListener('click', async () => 
   try { await post('/api/resetcoords', {}); toast('显示偏移已清零', 'ok'); poll(); }
   catch (err) { toast(String(err.message), 'err'); }
 });
+document.getElementById('btnPoseFill').addEventListener('click', fillPoseInputs);
+document.getElementById('btnPoseMove').addEventListener('click', movePose);
 const kFkInitPose = [0, -73, 180, 0, 0, 0];
 const kFkDhHome = [0, -90, 90, -180, 180, -180];
 const kFkDhAlpha = [-90, 0, 90, -90, 90, 0];
@@ -1239,6 +1284,118 @@ function solveFk(rawDeg) {
   }
   return points;
 }
+
+const kKinLinkBase = [0.035, -0.109, 0.0];
+const kKinLinkArm = [0.146, 0.0, 0.0];
+const kKinLinkElbow = [-0.052, 0.0, 0.115];
+const kKinLinkWrist = [0.0, 0.0, 0.072];
+const kKinDhHome = [0, -90, 90, 0, 0, 0];
+const kKinDhAlpha = [-90, 0, 90, -90, 90, 0];
+const kKinInitPose = [0, 0, 90, 0, 0, 0];
+
+function kinRot(qDeg, alphaDeg) {
+  const q = qDeg * Math.PI / 180;
+  const al = alphaDeg * Math.PI / 180;
+  const cq = Math.cos(q), sq = Math.sin(q), ca = Math.cos(al), sa = Math.sin(al);
+  return [cq, -ca * sq, sa * sq,
+          sq, ca * cq, -sa * cq,
+          0, sa, ca];
+}
+
+function kinApply(m, v) {
+  return [m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+          m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+          m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
+}
+
+function solveKinFk(rawDeg) {
+  let frame = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const frames = [];
+  for (let i = 0; i < 6; i++) {
+    frame = fkMultiply(frame, kinRot(rawDeg[i] + kKinInitPose[i] + kKinDhHome[i], kKinDhAlpha[i]));
+    frames.push(frame);
+  }
+  const legs = [[frames[0], kKinLinkBase], [frames[1], kKinLinkArm],
+                [frames[2], kKinLinkElbow], [frames[5], kKinLinkWrist]];
+  const p = [0, 0, 0];
+  for (const [mat, link] of legs) {
+    const w = kinApply(mat, link);
+    p[0] += w[0]; p[1] += w[1]; p[2] += w[2];
+  }
+  return { p, R: frames[5] };
+}
+
+function kinRpy(R) {
+  const b = Math.atan2(-R[6], Math.hypot(R[0], R[3]));
+  const cb = Math.cos(b);
+  const a = Math.atan2(R[3] / cb, R[0] / cb);
+  const c = Math.atan2(R[7] / cb, R[8] / cb);
+  return [a, b, c].map(v => v * 180 / Math.PI);
+}
+
+function poseNode(key) {
+  if (!state.poseRefs) {
+    const pick = sel => document.querySelector(sel);
+    state.poseRefs = {
+      x: pick('[data-posex]'), y: pick('[data-posey]'), z: pick('[data-posez]'),
+      a: pick('[data-posea]'), b: pick('[data-poseb]'), c: pick('[data-posec]'),
+    };
+  }
+  return state.poseRefs[key];
+}
+
+function renderPose(joints) {
+  const raws = [];
+  for (let n = 1; n <= 6; n++) {
+    const j = joints && joints.find(v => v.n === n);
+    if (!j || j.deg === null) {
+      for (const key of ['x', 'y', 'z', 'a', 'b', 'c']) poseNode(key).textContent = '--';
+      state.pose = null;
+      return;
+    }
+    raws.push(j.raw);
+  }
+  const { p, R } = solveKinFk(raws);
+  const [a, b, c] = kinRpy(R);
+  state.pose = [p[0] * 1000, p[1] * 1000, p[2] * 1000, a, b, c];
+  poseNode('x').textContent = fmt(state.pose[0], 1);
+  poseNode('y').textContent = fmt(state.pose[1], 1);
+  poseNode('z').textContent = fmt(state.pose[2], 1);
+  poseNode('a').textContent = fmt(a, 1);
+  poseNode('b').textContent = fmt(b, 1);
+  poseNode('c').textContent = fmt(c, 1);
+}
+
+function fillPoseInputs() {
+  if (!state.pose) { toast('还没读到关节角度，等一轮刷新', 'err'); return; }
+  const keys = ['x', 'y', 'z', 'a', 'b', 'c'];
+  keys.forEach((key, i) => {
+    document.querySelector('[data-goto' + key + ']').value = state.pose[i].toFixed(2);
+  });
+  toast('已填入当前位姿', 'ok');
+}
+
+async function movePose() {
+  const keys = ['x', 'y', 'z', 'a', 'b', 'c'];
+  const vals = keys.map(key => parseFloat(document.querySelector('[data-goto' + key + ']').value));
+  const empty = keys.filter((_, i) => !isFinite(vals[i]));
+  if (empty.length) { toast('目标 ' + empty.join('/').toUpperCase() + ' 还没填', 'err'); return; }
+  if (!confirm('六轴联动到：\n\nX ' + vals[0].toFixed(1) + '  Y ' + vals[1].toFixed(1) +
+               '  Z ' + vals[2].toFixed(1) + ' mm\nA ' + vals[3].toFixed(1) + '  B ' +
+               vals[4].toFixed(1) + '  C ' + vals[5].toFixed(1) + ' deg\n\n' +
+               '固件自己逆解并按关节限位筛解，六轴插补过去，中途停不下来。\n' +
+               '这一步会让整臂进入使能状态（固件 IsEnabled），失能状态下不能联动。')) return;
+  try {
+    const res = await post('/api/movel', {
+      x: vals[0], y: vals[1], z: vals[2], a: vals[3], b: vals[4], c: vals[5],
+    });
+    toast(res.message || '已下发', 'ok');
+    poll();
+  } catch (err) {
+    toast(String(err.message), 'err');
+  }
+}
+
 
 const kMirrorHome = { azimuth: 42, elevation: 15, radius: 0.92, focus: [0.03, 0, 0.26] };
 const kMirrorHomeUrdf = { azimuth: 40, elevation: 12, radius: 0.98, focus: [0.02, 0, 0.17] };
