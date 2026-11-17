@@ -7,11 +7,10 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 kHomeDir = os.path.dirname(os.path.abspath(__file__))
-if os.name == 'nt':
-    kCliPath = os.path.join(kHomeDir, 'win')
-else:
-    kCliPath = '/mnt/share/MyWorkSpace/tmp/Dummy V2任同学整理/1.Dummy V2任同学整理/3.Software/CLI-Tool'
-if kCliPath not in sys.path:
+kDefaultCliPath = (os.path.join(kHomeDir, 'win') if os.name == 'nt' else
+                   '/mnt/share/MyWorkSpace/tmp/Dummy V2任同学整理/1.Dummy V2任同学整理/3.Software/CLI-Tool')
+kCliPath = os.environ.get('DUMMY_CLI_PATH') or kDefaultCliPath
+if os.path.isdir(kCliPath) and kCliPath not in sys.path:
     sys.path.insert(0, kCliPath)
 
 import fibre

@@ -1,86 +1,193 @@
-# Dummy-HTTP
+<p align="center">
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0B1220,100:2563EB&height=200&section=header&text=Dummy-HTTP&fontSize=96&fontColor=ffffff&animation=fadeIn&fontAlignY=45&desc=Ubuntu%20%7C%20fibre%20%7C%20three.js&descAlignY=68&descSize=20" alt="Dummy-HTTP" width="100%" />
+</p>
 
-Dummy V2 六轴机械臂的网页控制台。后端是一层跑在 Linux 上的 HTTP 服务，把 fibre 的 USB 接口包装成 REST，前端是单页 HTML，带 3D 姿态镜像。
+<h1 align="center">Dummy-HTTP</h1>
 
-## 结构
+<p align="center">
+Dummy V2 六轴机械臂的网页控制台。<br/>
+Ubuntu 上跑一个 Python 进程，把 fibre 的 USB 接口包成 REST；浏览器打开就是六轴点动、逆解、
+3D 姿态镜像和灯环控制。
+</p>
 
-| 文件 | 作用 |
+---
+
+## 截图
+
+<img src="docs/panel-overview.png" width="100%" />
+
+<details>
+<summary>整页截图（位姿、灯环、零点、参数、日志）</summary>
+<br/>
+<img src="docs/panel-full.png" width="100%" />
+</details>
+
+## 功能
+
+- **六轴控制**：实时角度、单轴点动、绝对角下发、逐关节使能/失能、回零点，全部带软限位
+- **逆解**：填 XYZ + 欧拉角 → 固件 `move_l()` 出解执行；上方常显固件 DH 正解出的当前位姿
+- **3D 镜像**：直接加载 `urdf/` 下的 URDF + STL，正解逻辑照抄固件，支持拖动试教
+- **RGB 灯环**：开关 + 六种固件预设模式（彩虹 / 呼吸 / 闪烁 / 红 / 绿 / 蓝）
+- **参数写入**：电流限幅、速度、加速度、DPC 四项 PID，写进电机 EEPROM
+- **拦截记录**：会覆盖标定成果的调用一律 403，命中次数显示在面板上
+
+## 环境要求
+
+| 项 | 要求 |
 | --- | --- |
-| `server.py` | HTTP 服务 + fibre 会话，端口 8770 |
-| `index.html` | 单页前端（关节卡片、参数、日志、3D 视图） |
-| `three.min.js` | three.js r160，本地托管，不依赖外网 |
-| `panel_model.bin` | 3D 镜像的网格数据（gzip 后的量化三角面，随页面从 `/model.bin` 拉取） |
-| `deploy.py` | 上传到目标机并重启服务 |
-| `restart_remote.py` | 只重启不传文件 |
-| `start.sh` | 目标机本地启动脚本 |
-| `relay.py` / `relay.bat` | 把本机 8771 转发到目标机 8770 |
-| `win_probe.py` / `win/` | Windows 侧 USB 枚举与 fibre 直连诊断 |
-
-## 运行
-
-目标机需要 fibre 库和机械臂 USB 访问权限：
-
-```sh
-udevadm 规则：SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="0d32", \
-  MODE="0666", ENV{ID_MM_DEVICE_IGNORE}="1"
-```
-
-```sh
-python3 server.py          # 默认 0.0.0.0:8770
-```
-
-浏览器打开 `http://<目标机 IP>:8770`。
+| 系统 | Ubuntu 20.04 / 22.04（其他发行版同理） |
+| Python | 3.8 及以上 |
+| 机械臂 | Dummy V2 主控，USB CDC，`VID:PID = 1209:0d32` |
+| 浏览器 | Chrome / Edge，3D 视图需要 WebGL |
+| 依赖 | `fibre`、`pyserial`；`paramiko` 只有推送脚本用 |
 
 ## 部署
 
-`deploy.py` 和 `restart_remote.py` 通过 SSH/SFTP 工作，目标机参数走环境变量，或写在同目录的
-`panel_vm.env`（已在 `.gitignore` 里）：
+### 1. 装依赖
 
-```
-DUMMY_VM_HOST=192.168.28.130
-DUMMY_VM_USER=hugokkl
-DUMMY_VM_PASSWORD=...
-DUMMY_VM_PANEL_DIR=/path/to/panel
-DUMMY_VM_PYTHON=/path/to/python3
+```bash
+sudo apt install -y python3-pip python3-serial
+pip3 install fibre paramiko
 ```
 
-```sh
-python deploy.py            # 上传 server.py / index.html / three.min.js 并重启
-python deploy.py --coords   # 同时重置 panel_joints.json 的显示偏移
+`fibre` 优先从 Dummy 固件自带的 `CLI-Tool` 目录加载，那里没有才退回 pip 装的版本：
+
+```bash
+export DUMMY_CLI_PATH=/opt/Dummy/3.Software/CLI-Tool
+```
+
+这个变量只在启动前存在就行，写进 systemd 或 `start.sh` 都可以。
+
+### 2. USB 权限
+
+```bash
+sudo tee /etc/udev/rules.d/60-dummy-ref.rules > /dev/null <<'EOF'
+SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="0d32", MODE="0666", ENV{ID_MM_DEVICE_IGNORE}="1"
+EOF
+sudo udevadm control --reload-rules
+sudo udevadm trigger
+```
+
+写完把 USB 拔插一次。
+
+`ENV{ID_MM_DEVICE_IGNORE}="1"` 不能省。Ubuntu 默认跑 ModemManager，会把这个 CDC 设备当成
+上网卡去拨号，接口被它抢走，表现就是 `find_any` 一直超时、面板顶栏显示「连接失败」。
+
+### 3. 启动
+
+```bash
+python3 server.py                            # 前台，Ctrl-C 退出
+./start.sh                                   # 后台，日志写 panel.log
+PYTHON=/opt/conda/bin/python3 ./start.sh     # 换解释器
+```
+
+Linux 下监听 `0.0.0.0:8770`，浏览器打开 `http://<机器 IP>:8770`。端口在 `server.py`
+顶部的 `kPort`，改完记得同步 `deploy.py` 里回读用的地址。
+
+### 4. 开机自启（可选）
+
+```bash
+sudo tee /etc/systemd/system/dummy-panel.service > /dev/null <<'EOF'
+[Unit]
+Description=Dummy V2 web panel
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/dummy-http
+Environment=DUMMY_CLI_PATH=/opt/Dummy/3.Software/CLI-Tool
+ExecStart=/usr/bin/python3 server.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now dummy-panel
+```
+
+## 从开发机推送
+
+`deploy.py` 走 SSH/SFTP 传文件：`server.py`、`index.html`、`three.min.js`、`panel_model.bin`
+逐个覆盖，`urdf/` 整个目录递归同步（按文件大小比对，没变就跳过），然后杀掉旧进程、后台重启、
+回读一次 `/api/state` 把六轴角度打在屏幕上。
+
+参数走环境变量，或写在同目录的 `panel_vm.env`（已在 `.gitignore` 里）：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DUMMY_VM_HOST` | `192.168.28.130` | 目标机地址 |
+| `DUMMY_VM_USER` | `hugokkl` | SSH 用户 |
+| `DUMMY_VM_PASSWORD` | 无 | SSH 密码，必填 |
+| `DUMMY_VM_PANEL_DIR` | 固件仓库下的 `CLI-Tool/panel` | 部署目录 |
+| `DUMMY_VM_PYTHON` | conda 的 `python3` | 远端解释器 |
+
+```bash
+python deploy.py            # 同步 + 重启
+python deploy.py --coords   # 顺带把 panel_joints.json 的显示偏移清回 0
+```
+
+`deploy.py` 不覆盖运行期生成的 `panel_joints.json` 和 `panel_params.json`，升级不会丢偏移。
+
+## 注意事项
+
+1. **别把面板扔公网。** 没有登录、没有鉴权，一个 POST 就能让机械臂动起来，只在可信内网里跑。
+2. **先固定底座再上电。** 连上后面板显示的角度来自固件，摆位前确认臂周围没人没东西。
+3. **失能关节不动。** 卡片变黄就是失能，位置环不工作，先点「使能」再点动。
+4. **逆解之后单轴还能用。** `move_l()` 会打开固件的六轴控制环，面板随后主动把它切到待命
+   （`command_mode 4`），这时 OLED 上显示 `TUN` 属正常；再点一次逆解会切回去。
+5. **写零点、校准、重启不在面板里。** `/api/zero`、`/api/calibrate`、`/api/erase`、
+   `/api/reboot` 直接 403，`do_calibration`、`apply_home_offset`、`erase_configs`、
+   `set_node_id` 也都在白名单外，这些只能本人用 CLI 做。
+6. **参数没有回读。** 固件 CAN 命令表 `0x11~0x1B` 全是「设置并存储」，没有查询命令。
+   页面显示的是默认值或上次写入值，不是从板子读回来的。
+7. **一个 USB 只能有一个进程连。** 重启前先 `pkill -f server.py`，否则新进程连不上设备。
+8. **掉线不用重启服务。** 拔插 USB 后在页面右上角点「重新连接」。
+9. **3D 视图第一次慢。** 要拉 32 MB 的 URDF + STL，之后走浏览器缓存。
+10. **防火墙。** 局域网访问要放行端口：`sudo ufw allow 8770/tcp`。
+
+## 目录结构
+
+```
+Dummy-HTTP/
+├── server.py           HTTP 服务 + fibre 会话，端口 8770
+├── index.html          单页前端：关节卡片、位姿、灯环、参数、日志、3D
+├── three.min.js        three.js r160，本地托管，不走 CDN
+├── urdf/               URDFDummy4.urdf + meshes/*.STL，3D 镜像的真模型
+├── panel_model.bin     简化网格，URDF 加载失败时兜底
+├── docs/               README 截图
+├── deploy.py           推送到目标机并重启
+├── restart_remote.py   只重启，不传文件
+└── start.sh            目标机本地启动脚本
 ```
 
 ## 接口
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/state` | 全部关节角度、限位、温度外的运行状态、日志尾 |
+| GET | `/api/state` | 六轴角度、限位、使能、参数、日志尾、拦截计数 |
 | POST | `/api/move` | `{targets:[{joint,deg,speedDeg}], fast}`，按 deg/s 下发位置；`fast` 只下发不等待回读 |
 | POST | `/api/jog` | `{targets:[{joint,delta}]}` 增量点动 |
-| POST | `/api/enable` | `{enable,joints}` 逐关节使能/失能 |
-| POST | `/api/home` | 单关节回 L 位 |
-| POST | `/api/homeall` | 全部回原点（带 J4 分段保护） |
-| POST | `/api/alignrest` | 把当前位置对齐到固件 rest 角 |
-| POST | `/api/param` | 白名单参数写入（电流、速度、PID 等） |
-| POST | `/api/resetcoords` | 清空显示偏移 |
+| POST | `/api/movel` | `{x,y,z,a,b,c}` 逆解移动，走固件 `move_l()` |
+| POST | `/api/enable` | `{enable,joints}` 逐关节使能 / 失能 |
+| POST | `/api/home` | 单关节回零点 |
+| POST | `/api/homeall` | 全部回零点，带 J3/J4 干涉分段保护 |
+| POST | `/api/rgb` | `{enable,mode}`，mode 0~5 |
+| POST | `/api/param` | `{joints,name,value}` 白名单参数写入 |
+| POST | `/api/resetcoords` | 清空面板显示偏移，只改显示 |
 | POST | `/api/reconnect` | 重新枚举 USB 设备 |
-| POST | `/api/clearlog` | 清日志 |
+| POST | `/api/clearlog` | 清空日志 |
 
-## 两点设计约束
+## 安全红线
 
-**方法白名单。** `kForbiddenMethods` 拦住会覆盖 EEPROM 标定成果的调用（`do_calibration`、`apply_home_offset`、`erase_configs`、`reboot`、`set_node_id`），这些入口直接返回 403，面板不提供任何调用路径。
+`server.py` 里的 `kForbiddenMethods` 拦住所有会覆盖 EEPROM 标定成果的调用——编码器校准、
+整臂零点标定、恢复出厂、关节板重启、改 CAN 节点号、直接给电流或速度。命中直接返回 403，
+面板上不给任何入口。要重新标定，用 fibre 的 CLI 手动做。
 
-**限位只有一处。** 面板走 `set_position_with_time`（电机圈数 + 电机 rev/s），绕过固件 `MoveJ` 的限位校验，所以 `limitsOf()` 返回的固件限位是唯一软限位，方向与减速比必须和固件 `dummy_robot.cpp` 的构造参数完全一致。
+`/api/param` 是白名单：只放电流限幅、速度、加速度和 DPC 四项 PID，`set_current`、
+`set_velocity` 这类绕过位置环的命令永远进不来。
 
-**3D 视图。** 正向运动学照抄固件 `6dof_kinematic.cpp` 的 `SolveFK`：关节角入口为 `motor.angle + REST_POSE`，每轴 `Rz(q)·Rx(alpha)`，`alpha = [-90,0,90,-90,90,0]`。关节板方向参数改动后，`kFkSign` 需要跟着改。
-
-`kFkDhHome` 的后三项（J4/J5/J6）取值 `[-180, 180, -180]`，等于 `panel_model.bin` 网格烘焙时的姿态。这三项必须与模型一致：改错会让腕部整体绕轴翻 180°，表现成 J5/J6 反向、J4 与 J5 之间断开一截。前三项 `[0, -90, 90]` 对应设备 raw=0 的折叠姿态，不要动。
-
-**拖动试教。** 点 3D 视图左下角的「拖动试教」后，每个关节上会出现一圈半透明的环；按住环拖动，模型和实体臂同步转，松手即停在当前位置，不需要再点「转到」。
-
-- 环的法线就是该关节的转轴（取 `node.parent` 的世界 Z），所以拖动的旋转方向就是关节的真实转向；`Δraw = Δangle / kFkSign[i]`。
-- 拖动时按 `kTeachFlushMs`（90ms）节流 POST `/api/move`，带 `fast:true`，服务端只下发不 sleep、不回读，也不写逐条日志，否则 6Hz 回读会把响应拖到 150ms 以上。
-- 下发量是 `deg = raw + offset`。模型和 `/api/state` 里的 `raw` 是同一套坐标，`offset` 只存在于下发侧，混用会让机械臂跑到错误角度。
-- 松手后 2.5s 内模型保持拖动目标不动，等实体角度追上来再切回真实回读，避免手臂还没到位、模型先弹回去。
-- 服务端保护照常生效：J3 离原点不足 15° 时 J4 拖不动，越限或保护拒绝时前端会弹提示并结束本次拖动。
-- 关闭设备或断开 USB 时自动退出试教模式。
-
+<p align="center">
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:2563EB,100:0B1220&height=90&section=footer" alt="Dummy-HTTP" width="100%" />
+</p>
