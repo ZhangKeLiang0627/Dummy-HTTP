@@ -36,6 +36,8 @@ kMaxMotorSpeed = 6.0
 kManualMotionDeg = 1.00
 kEnableQuietSeconds = 2.5
 kOverToleranceDeg = 0.50
+kCommandModeTargetPoint = 2
+kCommandModeHold = 4
 kParamsFile = os.path.join(kHomeDir, 'panel_params.json')
 kJointsFile = os.path.join(kHomeDir, 'panel_joints.json')
 
@@ -176,6 +178,7 @@ class RobotSession:
         self.enabled = {n: True for n in kJointStatic}
         self.enableStamp = {n: 0.0 for n in kJointStatic}
         self.enableRef = {n: 0.0 for n in kJointStatic}
+        self.controlLoopHeld = False
         self.logLines = collections.deque(maxlen=300)
         self.blockedLines = collections.deque(maxlen=50)
 
@@ -189,6 +192,20 @@ class RobotSession:
 
     def jointOf(self, n):
         return getattr(self.device.robot, 'joint_%d' % n)
+
+    def holdControlLoop(self):
+        if self.device is None or self.controlLoopHeld:
+            return
+        self.device.robot.set_command_mode(kCommandModeHold)
+        self.controlLoopHeld = True
+        self.log('控制环转入待命：固件不再按 targetJoints 刷新六轴，机械臂交回面板单轴下发')
+
+    def armControlLoop(self):
+        if self.device is None:
+            return
+        self.device.robot.set_command_mode(kCommandModeTargetPoint)
+        self.controlLoopHeld = False
+        self.log('控制环交给固件：由 move_l 解出的 targetJoints 驱动六轴，单轴下发会先把它收回待命')
 
     def limitsOf(self, n):
         base = kJointDefaults[n]
@@ -232,6 +249,7 @@ class RobotSession:
             self.serialNumber = str(getattr(dev, 'serial_number', ''))
             self.status = 'connected'
             self.errorMessage = ''
+            self.controlLoopHeld = False
         self.log('connected %s' % self.serialNumber)
         self.log('连接不写任何配置；温度需手动开启监测；零点写入需逐关节手动确认')
         self.refreshAngles()
@@ -343,6 +361,7 @@ class RobotSession:
         with self.lock:
             if self.status != 'connected':
                 raise RuntimeError('device not connected')
+            self.holdControlLoop()
             plan = []
             for item in targets:
                 n = int(item['joint'])
@@ -398,6 +417,7 @@ class RobotSession:
             if off:
                 raise RuntimeError('%s 处于失能状态，六轴联动会带动它们。先全部使能再下发' %
                                    ','.join('J%d' % n for n in off))
+            self.armControlLoop()
             ok = bool(self.device.robot.move_l(x, y, z, a, b, c))
             if ok:
                 self.device.robot.set_enable(True)
@@ -432,6 +452,7 @@ class RobotSession:
         with self.lock:
             if self.status != 'connected':
                 raise RuntimeError('device not connected')
+            self.holdControlLoop()
             missing = [n for n in sorted(kJointStatic) if not self.rawSeen.get(n)]
             if missing:
                 raise RuntimeError('还没读到 %s 的角度，先等一轮刷新'
@@ -492,6 +513,7 @@ class RobotSession:
         with self.lock:
             if self.status != 'connected':
                 raise RuntimeError('device not connected')
+            self.holdControlLoop()
             plan = []
             for n in joints:
                 if n not in kJointStatic:
@@ -526,6 +548,7 @@ class RobotSession:
         with self.lock:
             if self.status != 'connected':
                 raise RuntimeError('device not connected')
+            self.holdControlLoop()
             for n in targets:
                 if n not in kJointStatic:
                     raise RuntimeError('joint %s not found' % n)
