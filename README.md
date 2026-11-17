@@ -25,6 +25,7 @@ Ubuntu 上跑一个 Python 进程，把 fibre 的 USB 接口包成 REST；浏览
 ## 功能
 
 - **六轴控制**：实时角度、单轴点动、绝对角下发、逐关节使能/失能、回零点，全部带软限位
+- **零点写入**：把当前姿态记成基准角，逐关节或整臂一次写完（固件 `apply_home_offset`）
 - **逆解**：填 XYZ + 欧拉角 → 固件 `move_l()` 出解执行；上方常显固件 DH 正解出的当前位姿
 - **3D 镜像**：直接加载 `urdf/` 下的 URDF + STL，按固件角度驱动模型，支持拖动试教
 - **RGB 灯环**：开关 + 六种固件预设模式（彩虹 / 呼吸 / 闪烁 / 红 / 绿 / 蓝）
@@ -49,8 +50,9 @@ Ubuntu 上跑一个 Python 进程，把 fibre 的 USB 接口包成 REST；浏览
 sudo apt install -y python3-pip python3-serial
 ```
 
-运行时只要 Python 标准库 + `serial`，USB 那层用固件仓库自带的 `fibre`（PyPI 上没有这个包）。
-`server.py` 默认去 `/mnt/share/.../3.Software/CLI-Tool` 找，路径不一样就用环境变量指过去：
+`server.py` 自己只用标准库，USB 那层靠固件仓库自带的 `fibre`（PyPI 上没有这个包，
+`python3-serial` 是它要的依赖）。默认去 `/mnt/share/.../3.Software/CLI-Tool` 找，
+路径不一样就用环境变量指过去：
 
 ```bash
 export DUMMY_CLI_PATH=/opt/Dummy/3.Software/CLI-Tool
@@ -138,9 +140,10 @@ python deploy.py --coords   # 顺带把 panel_joints.json 的显示偏移清回 
 3. **失能关节不动。** 卡片变黄就是失能，位置环不工作，先点「使能」再点动。
 4. **逆解之后单轴还能用。** `move_l()` 会打开固件的六轴控制环，面板随后主动把它切到待命
    （`command_mode 4`），这时 OLED 上显示 `TUN` 属正常；再点一次逆解会切回去。
-5. **写零点、校准、重启不在面板里。** `/api/zero`、`/api/calibrate`、`/api/erase`、
-   `/api/reboot` 直接 403，`do_calibration`、`apply_home_offset`、`erase_configs`、
-   `set_node_id` 也都在白名单外，这些只能本人用 CLI 做。
+5. **写零点会改 EEPROM。** 底部「J1~J6 写零点」走固件 `apply_home_offset()`，只平移
+   `encoderHomeOffset`，不碰编码器标定表、不碰电流和 PID，写的时候电机不动。
+   前提是关节已经摆在它的基准姿态（J1 0° · J2 -75° · J3 180° · J4/J5/J6 0°），
+   写完读数立刻跳到基准值，摆错了只能重新摆正再写一次。
 6. **参数没有回读。** 固件 CAN 命令表 `0x11~0x1B` 全是「设置并存储」，没有查询命令。
    页面显示的是默认值或上次写入值，不是从板子读回来的。
 7. **一个 USB 只能有一个进程连。** 重启前先 `pkill -f server.py`，否则新进程连不上设备。
@@ -172,8 +175,8 @@ Dummy-HTTP/
 | POST | `/api/jog` | `{targets:[{joint,delta}]}` 增量点动 |
 | POST | `/api/movel` | `{x,y,z,a,b,c}` 逆解移动，走固件 `move_l()` |
 | POST | `/api/enable` | `{enable,joints}` 逐关节使能 / 失能 |
-| POST | `/api/home` | 单关节回零点 |
-| POST | `/api/homeall` | 全部回零点，带 J3/J4 干涉分段保护 |
+| POST | `/api/home` | `{joints}` 写零点：把当前姿态记成该关节基准角（`apply_home_offset`，写 EEPROM） |
+| POST | `/api/homeall` | 全部移到基准角（会动），带 J3/J4 干涉分段保护 |
 | POST | `/api/rgb` | `{enable,mode}`，mode 0~5 |
 | POST | `/api/param` | `{joints,name,value}` 白名单参数写入 |
 | POST | `/api/resetcoords` | 清空面板显示偏移，只改显示 |
@@ -182,12 +185,14 @@ Dummy-HTTP/
 
 ## 安全红线
 
-`server.py` 里的 `kForbiddenMethods` 拦住所有会覆盖 EEPROM 标定成果的调用——编码器校准、
-整臂零点标定、恢复出厂、关节板重启、改 CAN 节点号、直接给电流或速度。命中直接返回 403。
+`server.py` 里的 `kForbiddenMethods` 拦住会毁掉标定成果的调用——编码器校准 `do_calibration`、
+整臂零点标定流程 `calibrate_home_offset`、恢复出厂 `erase_configs`、关节板重启 `reboot`、
+改 CAN 节点号 `set_node_id`、直接给电流或速度。方法名不在白名单里直接拒绝，
+`/api/zero`、`/api/calibrate`、`/api/erase`、`/api/reboot` 这四个路径也一律 403。
 
-服务端根本没有写零点的接口：`/api/zero`、`/api/calibrate`、`/api/erase`、`/api/reboot` 四个
-路径一律 403。页面底部那一栏只负责把六个关节的基准姿态讲清楚。真要写零点或重新标定，
-用 fibre 的 CLI 手动做。
+面板上唯一会写 EEPROM 的动作是「写零点」（`apply_home_offset`）：只改 `encoderHomeOffset`，
+把当前姿态定义成基准角，不动编码器标定表、不动电流、不动 PID，确认框有二次确认。
+校准、恢复出厂、重启这些只能本人用 fibre 的 CLI 做，面板不提供入口。
 
 `/api/param` 是白名单：只放电流限幅、速度、加速度和 DPC 四项 PID，`set_current`、
 `set_velocity` 这类绕过位置环的命令永远进不来。
