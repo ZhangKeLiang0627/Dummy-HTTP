@@ -7,8 +7,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 kHomeDir = os.path.dirname(os.path.abspath(__file__))
-kDefaultCliPath = (os.path.join(kHomeDir, 'win') if os.name == 'nt' else
-                   '/mnt/share/MyWorkSpace/tmp/Dummy V2任同学整理/1.Dummy V2任同学整理/3.Software/CLI-Tool')
+kDefaultCliPath = '/mnt/share/MyWorkSpace/tmp/Dummy V2任同学整理/1.Dummy V2任同学整理/3.Software/CLI-Tool'
 kCliPath = os.environ.get('DUMMY_CLI_PATH') or kDefaultCliPath
 if os.path.isdir(kCliPath) and kCliPath not in sys.path:
     sys.path.insert(0, kCliPath)
@@ -16,8 +15,7 @@ if os.path.isdir(kCliPath) and kCliPath not in sys.path:
 import fibre
 
 kPort = 8770
-kBindHost = '127.0.0.1' if os.name == 'nt' else '0.0.0.0'
-kComHwidFragment = 'VID:PID=1209:0D32'
+kBindHost = '0.0.0.0'
 kPollSeconds = 0.05
 kAngleSettleSeconds = 0.02
 kConnectTimeoutSeconds = 18.0
@@ -148,23 +146,6 @@ def forbid(name):
     raise ForbiddenOperation('%s：%s。面板端不提供这条路径，需要你本人在 CLI 或固件里操作。' % (name, reason))
 
 
-def findRobotComPort():
-    import serial.tools.list_ports
-    for entry in serial.tools.list_ports.comports():
-        if kComHwidFragment in (entry.hwid or '').upper():
-            return entry.device
-    return None
-
-
-def resolveDevicePath():
-    if os.name != 'nt':
-        return 'usb'
-    port = findRobotComPort()
-    if port is None:
-        raise RuntimeError('未找到 REF 的 CDC 串口（VID:PID=1209:0D32），设备可能没插或已掉线')
-    return 'serial:' + port
-
-
 class RobotSession:
     def __init__(self):
         self.lock = threading.RLock()
@@ -230,9 +211,7 @@ class RobotSession:
         self.log('connecting usb ...')
         logger = fibre.Logger(verbose=False)
         try:
-            devicePath = resolveDevicePath()
-            self.log('device path: %s' % devicePath)
-            dev = fibre.find_any(path=devicePath, timeout=kConnectTimeoutSeconds, logger=logger)
+            dev = fibre.find_any(path='usb', timeout=kConnectTimeoutSeconds, logger=logger)
         except Exception as exc:
             with self.lock:
                 self.status = 'error'
