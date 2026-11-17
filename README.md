@@ -26,7 +26,7 @@ Ubuntu 上跑一个 Python 进程，把 fibre 的 USB 接口包成 REST；浏览
 
 - **六轴控制**：实时角度、单轴点动、绝对角下发、逐关节使能/失能、回零点，全部带软限位
 - **逆解**：填 XYZ + 欧拉角 → 固件 `move_l()` 出解执行；上方常显固件 DH 正解出的当前位姿
-- **3D 镜像**：直接加载 `urdf/` 下的 URDF + STL，正解逻辑照抄固件，支持拖动试教
+- **3D 镜像**：直接加载 `urdf/` 下的 URDF + STL，按固件角度驱动模型，支持拖动试教
 - **RGB 灯环**：开关 + 六种固件预设模式（彩虹 / 呼吸 / 闪烁 / 红 / 绿 / 蓝）
 - **参数写入**：电流限幅、速度、加速度、DPC 四项 PID，写进电机 EEPROM
 - **拦截记录**：会覆盖标定成果的调用一律 403，命中次数显示在面板上
@@ -47,16 +47,16 @@ Ubuntu 上跑一个 Python 进程，把 fibre 的 USB 接口包成 REST；浏览
 
 ```bash
 sudo apt install -y python3-pip python3-serial
-pip3 install fibre paramiko
 ```
 
-`fibre` 优先从 Dummy 固件自带的 `CLI-Tool` 目录加载，那里没有才退回 pip 装的版本：
+运行时只要 Python 标准库 + `serial`，USB 那层用固件仓库自带的 `fibre`（PyPI 上没有这个包）。
+`server.py` 默认去 `/mnt/share/.../3.Software/CLI-Tool` 找，路径不一样就用环境变量指过去：
 
 ```bash
 export DUMMY_CLI_PATH=/opt/Dummy/3.Software/CLI-Tool
 ```
 
-这个变量只在启动前存在就行，写进 systemd 或 `start.sh` 都可以。
+这个变量在启动前存在就行，写进 systemd 或 `start.sh` 都可以。
 
 ### 2. USB 权限
 
@@ -124,6 +124,7 @@ sudo systemctl enable --now dummy-panel
 | `DUMMY_VM_PYTHON` | conda 的 `python3` | 远端解释器 |
 
 ```bash
+pip3 install paramiko       # 开发机只需要这一个
 python deploy.py            # 同步 + 重启
 python deploy.py --coords   # 顺带把 panel_joints.json 的显示偏移清回 0
 ```
@@ -182,8 +183,11 @@ Dummy-HTTP/
 ## 安全红线
 
 `server.py` 里的 `kForbiddenMethods` 拦住所有会覆盖 EEPROM 标定成果的调用——编码器校准、
-整臂零点标定、恢复出厂、关节板重启、改 CAN 节点号、直接给电流或速度。命中直接返回 403，
-面板上不给任何入口。要重新标定，用 fibre 的 CLI 手动做。
+整臂零点标定、恢复出厂、关节板重启、改 CAN 节点号、直接给电流或速度。命中直接返回 403。
+
+服务端根本没有写零点的接口：`/api/zero`、`/api/calibrate`、`/api/erase`、`/api/reboot` 四个
+路径一律 403。页面底部那一栏只负责把六个关节的基准姿态讲清楚。真要写零点或重新标定，
+用 fibre 的 CLI 手动做。
 
 `/api/param` 是白名单：只放电流限幅、速度、加速度和 DPC 四项 PID，`set_current`、
 `set_velocity` 这类绕过位置环的命令永远进不来。
