@@ -316,6 +316,7 @@
     transition: all .12s;
   }
   .chip.on { background: rgba(59,130,246,.18); border-color: var(--accent); color: var(--accent2); }
+  .chip.offline { opacity: .35; pointer-events: none; }
 
   .checkline { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--dim); cursor: pointer; }
   .checkline input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
@@ -458,6 +459,31 @@
       <button id="btnPoseFill">取当前位姿</button>
       <button id="btnPoseMove" class="primary">移动到此位姿</button>
       <span class="hint" style="margin:0">六轴关节插补联动，中途不停；J3/J4 干涉规则由固件限位把守，这里不做额外拦截</span>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>RGB 灯环 <span class="count">robot.set_rgb_enable · robot.set_rgb_mode · WS2812 ×12</span></h2>
+  <div class="panel-box">
+    <p class="hint">
+      灯环挂在主控 <code>TIM5_CH4</code> 上，12 颗 WS2812，由固件里的 <code>RGBTask</code> 每 30 ms 刷一帧。
+      固件只暴露<b>开关和模式</b>，<b>没有任意颜色接口</b>：颜色是固件里写死的六种模式，要别的颜色只能改固件重烧。
+    </p>
+    <p class="hint">
+      两个值都是主控内存变量，断电不保留；固件也没有读回接口（<code>GetRGBEnabled</code> / <code>GetRGBMode</code>
+      没有注册进协议），所以这里显示的是面板最后一次下发的值，不是从设备读回来的。
+    </p>
+    <div class="row">
+      <label class="checkline"><input type="checkbox" id="rgbEnable"> 启用 RGB</label>
+    </div>
+    <p class="hint" style="margin:10px 0 0">
+      关掉只会让 <code>RGBTask</code> 停止调用模式函数，灯停在最后一帧——
+      <b>固件发不出真正的熄灭帧</b>：<code>Run()</code> 的 switch 里没有 <code>ALLOff</code> 分支，落到 default 直接 return。
+    </p>
+    <div class="row" style="margin-top:12px">
+      <span class="hint" style="margin:0;width:42px">模式</span>
+      <div class="chips" id="rgbModes"></div>
     </div>
   </div>
 </section>
@@ -784,6 +810,62 @@ function buildHomeButtons() {
   if (allButton) allButton.addEventListener('click', () => applyHome(kJoints, true));
 }
 
+const kRgbModes = ['彩虹', '呼吸', '闪烁', '全红', '全绿', '全蓝'];
+const kRgbStoreKey = 'dummy.rgb';
+const rgbState = { enable: false, mode: 0 };
+
+function loadRgbState() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(kRgbStoreKey) || '{}');
+    if (typeof saved.enable === 'boolean') rgbState.enable = saved.enable;
+    if (Number.isInteger(saved.mode) && saved.mode >= 0 && saved.mode < kRgbModes.length) {
+      rgbState.mode = saved.mode;
+    }
+  } catch (err) {
+  }
+}
+
+function paintRgbControls() {
+  document.getElementById('rgbEnable').checked = rgbState.enable;
+  document.querySelectorAll('#rgbModes .chip').forEach((chip, index) => {
+    chip.classList.toggle('on', index === rgbState.mode);
+  });
+}
+
+function buildRgbControls() {
+  const wrap = document.getElementById('rgbModes');
+  kRgbModes.forEach((label, index) => {
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    chip.textContent = label;
+    chip.title = 'set_rgb_mode(' + index + ')';
+    chip.addEventListener('click', () => {
+      rgbState.mode = index;
+      rgbState.enable = true;
+      paintRgbControls();
+      applyRgb();
+    });
+    wrap.appendChild(chip);
+  });
+  document.getElementById('rgbEnable').addEventListener('change', event => {
+    rgbState.enable = event.target.checked;
+    applyRgb();
+  });
+  loadRgbState();
+  paintRgbControls();
+}
+
+async function applyRgb() {
+  paintRgbControls();
+  try {
+    const res = await post('/api/rgb', { enable: rgbState.enable, mode: rgbState.mode });
+    localStorage.setItem(kRgbStoreKey, JSON.stringify(rgbState));
+    toast(res.message || '已下发', 'ok');
+  } catch (err) {
+    toast(String(err.message), 'err');
+  }
+}
+
 function buildForbidList(list) {
   const wrap = document.getElementById('forbidList');
   if (wrap.dataset.built === '1' || !list) return;
@@ -1086,6 +1168,10 @@ function render(data) {
   document.getElementById('btnGoHomeAll').disabled = !connected;
   const teachButton = document.getElementById('teachToggle');
   if (teachButton) teachButton.disabled = !connected;
+  document.getElementById('rgbEnable').disabled = !connected;
+  document.querySelectorAll('#rgbModes .chip').forEach(chip => {
+    chip.classList.toggle('offline', !connected);
+  });
 
   renderKpis(data);
   renderPose(connected ? data.joints : null);
@@ -2441,6 +2527,7 @@ function refreshMirrorFromJoints(joints) {
 buildCards();
 buildParamJoints();
 buildHomeButtons();
+buildRgbControls();
 initSplitter();
 initMirror();
 poll();

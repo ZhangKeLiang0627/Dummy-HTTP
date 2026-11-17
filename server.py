@@ -38,6 +38,8 @@ kEnableQuietSeconds = 2.5
 kOverToleranceDeg = 0.50
 kCommandModeTargetPoint = 2
 kCommandModeHold = 4
+kRgbModeMin = 0
+kRgbModeMax = 5
 kParamsFile = os.path.join(kHomeDir, 'panel_params.json')
 kJointsFile = os.path.join(kHomeDir, 'panel_joints.json')
 
@@ -543,6 +545,19 @@ class RobotSession:
         self.log('面板显示偏移已清零（只改面板，没碰设备）；此刻显示的就是固件原始读数')
         self.refreshAngles()
 
+    def setRgb(self, enable, mode):
+        mode = int(mode)
+        if mode < kRgbModeMin or mode > kRgbModeMax:
+            raise RuntimeError('RGB 模式只有 %d~%d（彩虹/呼吸/闪烁/全红/全绿/全蓝），固件里没有 %d 这一档'
+                               % (kRgbModeMin, kRgbModeMax, mode))
+        with self.lock:
+            if self.status != 'connected':
+                raise RuntimeError('device not connected')
+            self.device.robot.set_rgb_enable(bool(enable))
+            self.device.robot.set_rgb_mode(mode)
+        self.log('RGB enable=%s mode=%d' % (enable, mode))
+        return 'RGB %s · 模式 %d' % ('开' if enable else '关', mode)
+
     def setEnable(self, joints, enable):
         targets = sorted(joints) if joints else sorted(kJointStatic)
         with self.lock:
@@ -691,6 +706,10 @@ class Handler(BaseHTTPRequestHandler):
                     return
             elif path == '/api/movel':
                 message = session.moveToPose(payload)
+                self.sendJson(dict(ok=True, message=message, **session.snapshot()))
+                return
+            elif path == '/api/rgb':
+                message = session.setRgb(payload.get('enable', True), payload.get('mode', kRgbModeMin))
                 self.sendJson(dict(ok=True, message=message, **session.snapshot()))
                 return
             elif path == '/api/jog':
