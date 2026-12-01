@@ -623,6 +623,7 @@
         <span><i>Y</i><b id="mirrorY">--</b></span>
         <span><i>Z</i><b id="mirrorZ">--</b></span>
         <span><i>离基座</i><b id="mirrorReach">--</b></span>
+        <span id="mirrorGapWrap" hidden><i>剩余</i><b id="mirrorGap">--</b></span>
       </div>
       <div class="mirror-tipbar">
         <div class="mirror-tip">拖动旋转 · 右键/Shift 拖动平移 · 滚轮缩放</div>
@@ -1465,6 +1466,161 @@ function kinRpy(R) {
   return [roll * 180 / Math.PI, pitch * 180 / Math.PI, yaw * 180 / Math.PI];
 }
 
+const kKinThetaHome = kKinDhHome.map(deg => deg * Math.PI / 180);
+const kKinLse = kKinLinkArm[0];
+const kKinLse2 = kKinLse * kKinLse;
+const kKinLew2 = kKinLinkElbow[0] * kKinLinkElbow[0] + kKinLinkElbow[2] * kKinLinkElbow[2];
+const kKinLew = Math.sqrt(kKinLew2);
+const kKinAtanE = Math.atan(Math.abs(kKinLinkElbow[0]) / kKinLinkElbow[2]);
+const kFirmwareJointLimit = [[-170, 170], [-75, 90], [0, 180], [-180, 180], [-100, 120], [-720, 720]];
+
+function kinEulerToMat(rollDeg, pitchDeg, yawDeg) {
+  const r = rollDeg * Math.PI / 180;
+  const p = pitchDeg * Math.PI / 180;
+  const y = yawDeg * Math.PI / 180;
+  const cr = Math.cos(r), sr = Math.sin(r);
+  const cp = Math.cos(p), sp = Math.sin(p);
+  const cy = Math.cos(y), sy = Math.sin(y);
+  return [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr,
+          sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr,
+          -sp, cp * sr, cp * cr];
+}
+
+function kinWrapPi(rad) {
+  if (rad > Math.PI) return rad - Math.PI;
+  if (rad < -Math.PI) return rad + Math.PI;
+  return rad;
+}
+
+function solveKinIk(poseDeg) {
+  const p06 = [poseDeg[0] / 1000, poseDeg[1] / 1000, poseDeg[2] / 1000];
+  const r06 = kinEulerToMat(poseDeg[3], poseDeg[4], poseDeg[5]);
+  const wristOffset = kinApply(r06, kKinLinkWrist);
+  const p0w = [p06[0] - wristOffset[0], p06[1] - wristOffset[1], p06[2] - wristOffset[2]];
+
+  const qs = [0, 0];
+  if (Math.hypot(p0w[0], p0w[1]) > 1e-6) {
+    qs[0] = Math.atan2(p0w[1], p0w[0]);
+    qs[1] = Math.atan2(-p0w[1], -p0w[0]);
+  }
+
+  const solves = [];
+  for (let arm = 0; arm < 2; arm++) {
+    const cosQ1 = Math.cos(qs[arm] + kKinThetaHome[0]);
+    const sinQ1 = Math.sin(qs[arm] + kKinThetaHome[0]);
+    const r10 = [cosQ1, sinQ1, 0, 0, 0, -1, -sinQ1, cosQ1, 0];
+    const p1w = kinApply(r10, p0w);
+    const l1sw = [p1w[0] - kKinLinkBase[0], p1w[1] - kKinLinkBase[1], p1w[2] - kKinLinkBase[2]];
+    const lsw2 = l1sw[0] * l1sw[0] + l1sw[1] * l1sw[1];
+    const lsw = Math.sqrt(lsw2);
+    const atanA = Math.atan2(l1sw[1], l1sw[0]);
+
+    const qa = [[0, 0], [0, 0]];
+    if (Math.abs(kKinLse + kKinLew - lsw) <= 1e-6) {
+      qa[0][0] = atanA;
+      qa[1][0] = atanA;
+    } else if (Math.abs(lsw - Math.abs(kKinLse - kKinLew)) <= 1e-6) {
+      qa[0][0] = atanA;
+      qa[1][0] = atanA;
+      qa[0][1] = (arm === 0 ? 1 : -1) * Math.PI;
+      qa[1][1] = -qa[0][1];
+    } else {
+      const cosineA = 0.5 * (kKinLse2 + lsw2 - kKinLew2) / (kKinLse * lsw);
+      const acosA = cosineA >= 1 ? 0 : cosineA <= -1 ? Math.PI : Math.acos(cosineA);
+      const cosineE = 0.5 * (kKinLse2 + kKinLew2 - lsw2) / (kKinLse * kKinLew);
+      const acosE = cosineE >= 1 ? 0 : cosineE <= -1 ? Math.PI : Math.acos(cosineE);
+      if (arm === 0) {
+        qa[0][0] = atanA - acosA + Math.PI / 2;
+        qa[0][1] = kKinAtanE - acosE + Math.PI;
+        qa[1][0] = atanA + acosA + Math.PI / 2;
+        qa[1][1] = kKinAtanE + acosE - Math.PI;
+      } else {
+        qa[0][0] = atanA + acosA + Math.PI / 2;
+        qa[0][1] = kKinAtanE + acosE - Math.PI;
+        qa[1][0] = atanA - acosA + Math.PI / 2;
+        qa[1][1] = kKinAtanE - acosE - Math.PI;
+      }
+    }
+
+    for (let elbow = 0; elbow < 2; elbow++) {
+      const c2 = Math.cos(qa[elbow][0] + kKinThetaHome[1]);
+      const s2 = Math.sin(qa[elbow][0] + kKinThetaHome[1]);
+      const c3 = Math.cos(qa[elbow][1] + kKinThetaHome[2]);
+      const s3 = Math.sin(qa[elbow][1] + kKinThetaHome[2]);
+      const r31 = [c2 * c3 - s2 * s3, c2 * s3 + s2 * c3, 0,
+                   0, 0, 1,
+                   c2 * s3 + s2 * c3, -c2 * c3 + s2 * s3, 0];
+      const r36 = fkMultiply(fkMultiply(r31, r10), r06);
+
+      const qw = [[0, 0, 0], [0, 0, 0]];
+      let cosQ5;
+      if (r36[8] >= 1 - 1e-6) {
+        cosQ5 = 1;
+      } else if (r36[8] <= -1 + 1e-6) {
+        cosQ5 = -1;
+        qw[0][1] = arm === 0 ? Math.PI : -Math.PI;
+        qw[1][1] = -qw[0][1];
+      } else {
+        cosQ5 = r36[8];
+        const acosQ5 = Math.acos(cosQ5);
+        qw[0][1] = arm === 0 ? acosQ5 : -acosQ5;
+        qw[1][1] = -qw[0][1];
+      }
+
+      if (cosQ5 === 1 || cosQ5 === -1) {
+        const shared = Math.atan2(r36[3], r36[0]);
+        if (arm === 0) {
+          qw[0][2] = shared;
+          qw[1][0] = shared;
+        } else {
+          qw[0][0] = shared;
+          qw[1][2] = shared;
+        }
+      } else if (arm === 0) {
+        qw[0][0] = Math.atan2(r36[5], r36[2]);
+        qw[1][0] = Math.atan2(-r36[5], -r36[2]);
+        qw[0][2] = Math.atan2(r36[7], -r36[6]);
+        qw[1][2] = Math.atan2(-r36[7], r36[6]);
+      } else {
+        qw[0][0] = Math.atan2(-r36[5], -r36[2]);
+        qw[1][0] = Math.atan2(r36[5], r36[2]);
+        qw[0][2] = Math.atan2(-r36[7], r36[6]);
+        qw[1][2] = Math.atan2(r36[7], -r36[6]);
+      }
+
+      for (let wrist = 0; wrist < 2; wrist++) {
+        solves[4 * arm + 2 * elbow + wrist] = [
+          kinWrapPi(qs[arm]), kinWrapPi(qa[elbow][0]), kinWrapPi(qa[elbow][1]),
+          kinWrapPi(qw[wrist][0]), kinWrapPi(qw[wrist][1]), kinWrapPi(qw[wrist][2]),
+        ].map(rad => rad * 180 / Math.PI);
+      }
+    }
+  }
+  return solves;
+}
+
+function withinFirmwareLimits(jointDeg) {
+  for (let i = 0; i < 6; i++) {
+    if (jointDeg[i] > kFirmwareJointLimit[i][1] || jointDeg[i] < kFirmwareJointLimit[i][0]) return false;
+  }
+  return true;
+}
+
+function pickKinIk(poseDeg, currentJointDeg) {
+  let best = null;
+  let bestSpan = Infinity;
+  for (const solve of solveKinIk(poseDeg)) {
+    if (!withinFirmwareLimits(solve)) continue;
+    let span = 0;
+    for (let i = 0; i < 6; i++) span = Math.max(span, Math.abs(solve[i] - currentJointDeg[i]));
+    if (span < bestSpan) {
+      bestSpan = span;
+      best = solve;
+    }
+  }
+  return best;
+}
+
 function poseNode(key) {
   if (!state.poseRefs) {
     const pick = sel => document.querySelector(sel);
@@ -1517,6 +1673,12 @@ async function movePose() {
                vals[4].toFixed(1) + '  C ' + vals[5].toFixed(1) + ' deg\n\n' +
                '固件自己逆解并按关节限位筛解，六轴插补过去，中途停不下来。\n' +
                '这一步会让整臂进入使能状态（固件 IsEnabled），失能状态下不能联动。')) return;
+  let ghostShown = false;
+  if (!mirror.offline && mirror.target.every(Number.isFinite)) {
+    const currentJoints = mirror.target.map((deg, i) => deg + kKinJointOffset[i]);
+    const solved = pickKinIk(vals, currentJoints);
+    if (solved) ghostShown = showGhost(solved.map((deg, i) => deg - kKinJointOffset[i]));
+  }
   try {
     const res = await post('/api/movepose', {
       x: vals[0], y: vals[1], z: vals[2], a: vals[3], b: vals[4], c: vals[5],
@@ -1524,6 +1686,7 @@ async function movePose() {
     toast(res.message || '已下发', 'ok');
     poll();
   } catch (err) {
+    if (ghostShown) hideGhost();
     toast(String(err.message), 'err');
   }
 }
@@ -1576,6 +1739,28 @@ const mirror = {
   dragging: false,
   panning: false,
   hudTick: 0,
+};
+
+const kGhostColor = 0x4cc9f0;
+const kGhostOpacity = 0.17;
+const kGhostArriveDeg = 2;
+const kGhostSettleMs = 400;
+const kGhostHoldMs = 600;
+const kGhostFadeMs = 600;
+const kGhostMaxMs = 20000;
+
+const ghost = {
+  tree: null,
+  material: null,
+  joints: null,
+  active: false,
+  opacity: 0,
+  shownAt: 0,
+  arrivedAt: 0,
+  fadeAt: 0,
+  tcpTarget: null,
+  tcpLive: null,
+  gapLine: null,
 };
 
 const kTeachSpeedDeg = 120;
@@ -2177,6 +2362,52 @@ function readUrdfRobot(doc) {
   return { visuals, joints };
 }
 
+function buildUrdfTree(robot, geometries, makeMaterial) {
+  const root = new THREE.Group();
+  const jointNodes = {};
+  const byParent = {};
+  for (const joint of robot.joints) {
+    (byParent[joint.parent] = byParent[joint.parent] || []).push(joint);
+  }
+  const childLinks = new Set(robot.joints.map(joint => joint.child));
+  const rootLinks = Object.keys(robot.visuals).filter(name => !childLinks.has(name));
+
+  const buildLink = (name, parentObject) => {
+    const group = new THREE.Group();
+    parentObject.add(group);
+    for (const visual of robot.visuals[name] || []) {
+      const geometry = geometries[visual.file];
+      if (!geometry) continue;
+      const mesh = new THREE.Mesh(geometry, makeMaterial(visual));
+      mesh.position.set(visual.xyz[0], visual.xyz[1], visual.xyz[2]);
+      mesh.quaternion.copy(rpyQuaternion(visual.rpy));
+      mesh.frustumCulled = false;
+      group.add(mesh);
+    }
+    for (const joint of byParent[name] || []) {
+      const node = new THREE.Object3D();
+      node.position.set(joint.xyz[0], joint.xyz[1], joint.xyz[2]);
+      const originQuat = rpyQuaternion(joint.rpy);
+      node.quaternion.copy(originQuat);
+      group.add(node);
+      jointNodes[joint.name] = {
+        node, originQuat, parentGroup: group, xyz: joint.xyz,
+        axis: new THREE.Vector3(joint.axis[0], joint.axis[1], joint.axis[2]).normalize(),
+      };
+      buildLink(joint.child, node);
+    }
+  };
+  for (const name of rootLinks) buildLink(name, root);
+  return { root, joints: jointNodes };
+}
+
+function solidUrdfMaterial(visual) {
+  return new THREE.MeshStandardMaterial({
+    color: new THREE.Color(visual.color[0], visual.color[1], visual.color[2]),
+    metalness: 0.6, roughness: 0.42, side: THREE.DoubleSide,
+  });
+}
+
 async function loadUrdfModel() {
   const response = await fetch(kUrdfBase + kUrdfRobot, { cache: 'no-store' });
   if (!response.ok) return false;
@@ -2198,48 +2429,21 @@ async function loadUrdfModel() {
   }));
   if (!Object.keys(geometries).length) return false;
 
-  const root = new THREE.Group();
-  const jointNodes = {};
-  const byParent = {};
-  for (const joint of robot.joints) {
-    (byParent[joint.parent] = byParent[joint.parent] || []).push(joint);
-  }
-  const childLinks = new Set(robot.joints.map(joint => joint.child));
-  const rootLinks = Object.keys(robot.visuals).filter(name => !childLinks.has(name));
+  const solid = buildUrdfTree(robot, geometries, solidUrdfMaterial);
+  mirror.scene.add(solid.root);
+  mirror.urdf = { root: solid.root, joints: solid.joints, quat: new THREE.Quaternion() };
 
-  const buildLink = (name, parentObject) => {
-    const group = new THREE.Group();
-    parentObject.add(group);
-    for (const visual of robot.visuals[name] || []) {
-      const geometry = geometries[visual.file];
-      if (!geometry) continue;
-      const material = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(visual.color[0], visual.color[1], visual.color[2]),
-        metalness: 0.6, roughness: 0.42, side: THREE.DoubleSide,
-      });
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.position.set(visual.xyz[0], visual.xyz[1], visual.xyz[2]);
-      mesh.quaternion.copy(rpyQuaternion(visual.rpy));
-      mesh.frustumCulled = false;
-      group.add(mesh);
-    }
-    for (const joint of byParent[name] || []) {
-      const node = new THREE.Object3D();
-      node.position.set(joint.xyz[0], joint.xyz[1], joint.xyz[2]);
-      const originQuat = rpyQuaternion(joint.rpy);
-      node.quaternion.copy(originQuat);
-      group.add(node);
-      jointNodes[joint.name] = {
-        node, originQuat, parentGroup: group, xyz: joint.xyz,
-        axis: new THREE.Vector3(joint.axis[0], joint.axis[1], joint.axis[2]).normalize(),
-      };
-      buildLink(joint.child, node);
-    }
-  };
-  for (const name of rootLinks) buildLink(name, root);
+  ghost.material = new THREE.MeshStandardMaterial({
+    color: kGhostColor, metalness: 0.05, roughness: 0.9,
+    transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide,
+    emissive: kGhostColor, emissiveIntensity: 0.28,
+  });
+  const ghostTree = buildUrdfTree(robot, geometries, () => ghost.material);
+  ghostTree.root.visible = false;
+  mirror.scene.add(ghostTree.root);
+  ghost.tree = ghostTree;
+  buildGhostTcp();
 
-  mirror.scene.add(root);
-  mirror.urdf = { root, joints: jointNodes, quat: new THREE.Quaternion() };
   for (const proxy of mirror.proxy) proxy.visible = false;
   applyUrdfJoints(mirror.current);
   bindTeachRingsToUrdf();
@@ -2260,16 +2464,112 @@ function bindTeachRingsToUrdf() {
   }
 }
 
-function applyUrdfJoints(degValues) {
-  const urdf = mirror.urdf;
-  if (!urdf) return;
+const kUrdfSpinQuat = new THREE.Quaternion();
+
+function applyUrdfJoints(degValues, tree = mirror.urdf) {
+  if (!tree) return;
   for (let i = 0; i < 6; i++) {
-    const joint = urdf.joints[kUrdfJointNames[i]];
+    const joint = tree.joints[kUrdfJointNames[i]];
     if (!joint) continue;
     const angle = (kUrdfSign[i] * degValues[i] + kUrdfOffset[i]) * Math.PI / 180;
-    urdf.quat.setFromAxisAngle(joint.axis, angle);
-    joint.node.quaternion.copy(joint.originQuat).multiply(urdf.quat);
+    kUrdfSpinQuat.setFromAxisAngle(joint.axis, angle);
+    joint.node.quaternion.copy(joint.originQuat).multiply(kUrdfSpinQuat);
   }
+}
+
+function buildGhostTcp() {
+  const makeDot = (color, opacity) => {
+    const dot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.0075, 20, 14),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false })
+    );
+    dot.renderOrder = 960;
+    dot.visible = false;
+    dot.frustumCulled = false;
+    return dot;
+  };
+  ghost.tcpTarget = makeDot(kGhostColor, 0.5);
+  ghost.tcpLive = makeDot(0x22d3ee, 0.95);
+  ghost.tcpLive.renderOrder = 961;
+  mirror.scene.add(ghost.tcpTarget, ghost.tcpLive);
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+  ghost.gapLine = new THREE.Line(geometry, new THREE.LineBasicMaterial({
+    color: kGhostColor, transparent: true, opacity: 0.5, depthTest: false,
+  }));
+  ghost.gapLine.renderOrder = 959;
+  ghost.gapLine.visible = false;
+  ghost.gapLine.frustumCulled = false;
+  mirror.scene.add(ghost.gapLine);
+}
+
+function showGhost(motorDeg) {
+  if (!ghost.tree) return false;
+  ghost.joints = motorDeg.slice();
+  ghost.active = true;
+  ghost.opacity = kGhostOpacity;
+  ghost.shownAt = performance.now();
+  ghost.arrivedAt = 0;
+  ghost.material.opacity = kGhostOpacity;
+  ghost.tree.root.visible = true;
+  applyUrdfJoints(ghost.joints, ghost.tree);
+  return true;
+}
+
+function hideGhost() {
+  ghost.active = false;
+  ghost.arrivedAt = 0;
+  ghost.fadeAt = performance.now();
+  if (ghost.tcpTarget) ghost.tcpTarget.visible = false;
+  if (ghost.tcpLive) ghost.tcpLive.visible = false;
+  if (ghost.gapLine) ghost.gapLine.visible = false;
+  const wrap = document.getElementById('mirrorGapWrap');
+  if (wrap) wrap.hidden = true;
+}
+
+function updateGhostTcp() {
+  const show = ghost.active && Boolean(ghost.joints);
+  ghost.tcpTarget.visible = show;
+  ghost.tcpLive.visible = show;
+  ghost.gapLine.visible = show;
+  if (!show) return;
+  const live = solveKinFk(mirror.current).p;
+  const target = solveKinFk(ghost.joints).p;
+  ghost.tcpLive.position.set(live[0], live[1], live[2]);
+  ghost.tcpTarget.position.set(target[0], target[1], target[2]);
+  const position = ghost.gapLine.geometry.getAttribute('position');
+  position.setXYZ(0, live[0], live[1], live[2]);
+  position.setXYZ(1, target[0], target[1], target[2]);
+  position.needsUpdate = true;
+  ghost.gapLine.geometry.computeBoundingSphere();
+}
+
+function tickGhost() {
+  const now = performance.now();
+  if (ghost.active) {
+    let span = 0;
+    for (let i = 0; i < 6; i++) span = Math.max(span, Math.abs(mirror.current[i] - ghost.joints[i]));
+    const held = now - ghost.shownAt >= kGhostHoldMs;
+    if (span <= kGhostArriveDeg && held) {
+      if (!ghost.arrivedAt) ghost.arrivedAt = now;
+      else if (now - ghost.arrivedAt >= kGhostSettleMs) hideGhost();
+    } else {
+      ghost.arrivedAt = 0;
+    }
+    if (ghost.active && now - ghost.shownAt > kGhostMaxMs) hideGhost();
+  }
+  if (!ghost.tree.root.visible) return;
+  if (!ghost.active) {
+    const ratio = Math.max(0, 1 - (now - ghost.fadeAt) / kGhostFadeMs);
+    ghost.opacity = kGhostOpacity * ratio;
+    ghost.material.opacity = ghost.opacity;
+    if (ratio <= 0) {
+      ghost.opacity = 0;
+      ghost.tree.root.visible = false;
+    }
+  }
+  updateGhostTcp();
 }
 
 async function loadArmModel() {
@@ -2514,6 +2814,7 @@ function tickMirror() {
       mirror.nodes[i].quaternion.copy(mirror.qz).multiply(mirror.qx);
     }
   }
+  if (ghost.tree) tickGhost();
   if (!mirror.dragging) {
     if (Math.abs(mirror.spinAzimuth) > 0.03 || Math.abs(mirror.spinElevation) > 0.03) {
       mirror.azimuth += mirror.spinAzimuth;
@@ -2551,6 +2852,19 @@ function refreshMirrorHud() {
       fmt(Math.hypot(p[0], p[1], p[2]) * 1000, 1) + ' mm';
   }
   if (teach.joint >= 0) updateTeachHud();
+  updateGhostHud();
+}
+
+function updateGhostHud() {
+  const wrap = document.getElementById('mirrorGapWrap');
+  if (!wrap) return;
+  const show = ghost.active && Boolean(ghost.joints) && !mirror.offline;
+  wrap.hidden = !show;
+  if (!show) return;
+  const live = solveKinFk(mirror.current).p;
+  const target = solveKinFk(ghost.joints).p;
+  const gap = Math.hypot(target[0] - live[0], target[1] - live[1], target[2] - live[2]) * 1000;
+  document.getElementById('mirrorGap').textContent = fmt(gap, 1) + ' mm';
 }
 
 function updateMirror(joints, offline) {
