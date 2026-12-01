@@ -1411,10 +1411,10 @@ function fkJointAngle(rawDeg, i) {
   return kFkSign[i] * (rawDeg + kFkInitPose[i]) + kFkDhHome[i];
 }
 
-const kKinLinkBase = [0.035, -0.109, 0.0];
+const kKinLinkBase = [0.035, -0.1265, 0.0];
 const kKinLinkArm = [0.146, 0.0, 0.0];
-const kKinLinkElbow = [-0.052, 0.0, 0.115];
-const kKinLinkWrist = [0.0, 0.0, 0.072];
+const kKinLinkElbow = [-0.052, 0.0, 0.117];
+const kKinLinkWrist = [0.0, 0.0, 0.0755];
 const kKinDhHome = [0, -90, 90, 0, 0, 0];
 const kKinDhAlpha = [-90, 0, 90, -90, 90, 0];
 const kKinJointOffset = [0, -73, 180, 0, 0, 0];
