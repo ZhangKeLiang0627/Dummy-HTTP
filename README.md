@@ -148,6 +148,10 @@ python deploy.py --coords   # 顺带把 panel_joints.json 的显示偏移清回 
    页面显示的是默认值或上次写入值，不是从板子读回来的。
 7. **一个 USB 只能有一个进程连。** 重启前先 `pkill -f server.py`，否则新进程连不上设备。
 8. **掉线不用重启服务。** 拔插 USB 后在页面右上角点「重新连接」。
+9. **位姿是固件口径，不是镜像口径。** 上方 XYZ/A/B/C 由页面按固件 DH 正解实时算出，
+   坐标系和数值跟固件 `move_l()` 完全一致，填回去能回到同一处；它和右边 3D 镜像的 URDF
+   骨架是两套模型（固件把腕部当球腕处理，URDF 是 52/117/62.5 三段），末端数值天然不重合，
+   不要拿镜像上的点去核对这一栏。
 9. **3D 视图第一次慢。** 要拉 32 MB 的 URDF + STL，之后走浏览器缓存。
 10. **防火墙。** 局域网访问要放行端口：`sudo ufw allow 8770/tcp`。
 
@@ -176,7 +180,7 @@ Dummy-HTTP/
 | GET | `/api/state` | 全量状态：六轴、参数、日志尾、拦截计数 |
 | POST | `/api/movejoints` | `{targets:[{joint,targetDeg,degPerSec}],skipReadback}` 关节空间绝对角；`skipReadback` 只下发不等回读 |
 | POST | `/api/jog` | `{targets:[{joint,deltaDeg}]}` 增量点动 |
-| POST | `/api/movepose` | `{x,y,z,a,b,c}` 逆解到指定位姿，走固件 `move_l()`，ABC 是欧拉角 |
+| POST | `/api/movepose` | `{x,y,z,a,b,c}` 逆解到指定位姿，走固件 `move_l()`；XYZ 单位 mm，A/B/C 是欧拉角（deg），顺序与固件 `Pose6D` 一致：A 绕 X、B 绕 Y、C 绕 Z |
 | POST | `/api/movehome` | 六轴移到基准角，带 J3/J4 干涉分段保护 |
 | POST | `/api/applyhomeoffset` | `{joints}` 把当前姿态记成该关节基准角（`apply_home_offset`，写 EEPROM） |
 | POST | `/api/setenable` | `{joints,enabled}` 逐关节使能 / 失能 |

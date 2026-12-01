@@ -1432,7 +1432,7 @@ const kKinLinkElbow = [-0.052, 0.0, 0.115];
 const kKinLinkWrist = [0.0, 0.0, 0.072];
 const kKinDhHome = [0, -90, 90, 0, 0, 0];
 const kKinDhAlpha = [-90, 0, 90, -90, 90, 0];
-const kKinInitPose = [0, 0, 90, 0, 0, 0];
+const kKinJointOffset = [0, -73, 180, 0, 0, 0];
 
 function kinRot(qDeg, alphaDeg) {
   const q = qDeg * Math.PI / 180;
@@ -1453,7 +1453,7 @@ function solveKinFk(rawDeg) {
   let frame = [1, 0, 0, 0, 1, 0, 0, 0, 1];
   const frames = [];
   for (let i = 0; i < 6; i++) {
-    frame = fkMultiply(frame, kinRot(rawDeg[i] + kKinInitPose[i] + kKinDhHome[i], kKinDhAlpha[i]));
+    frame = fkMultiply(frame, kinRot(rawDeg[i] + kKinJointOffset[i] + kKinDhHome[i], kKinDhAlpha[i]));
     frames.push(frame);
   }
   const legs = [[frames[0], kKinLinkBase], [frames[1], kKinLinkArm],
@@ -1466,12 +1466,18 @@ function solveKinFk(rawDeg) {
   return { p, R: frames[5] };
 }
 
+const kGimbalSinLimit = 1 - 0.0001;
+
 function kinRpy(R) {
-  const b = Math.atan2(-R[6], Math.hypot(R[0], R[3]));
-  const cb = Math.cos(b);
-  const a = Math.atan2(R[3] / cb, R[0] / cb);
-  const c = Math.atan2(R[7] / cb, R[8] / cb);
-  return [a, b, c].map(v => v * 180 / Math.PI);
+  if (Math.abs(R[6]) >= kGimbalSinLimit) {
+    const roll = R[6] < 0 ? Math.atan2(R[1], R[4]) : -Math.atan2(R[1], R[4]);
+    return [roll * 180 / Math.PI, R[6] < 0 ? 90 : -90, 0];
+  }
+  const pitch = Math.atan2(-R[6], Math.hypot(R[0], R[3]));
+  const cb = Math.cos(pitch);
+  const roll = Math.atan2(R[7] / cb, R[8] / cb);
+  const yaw = Math.atan2(R[3] / cb, R[0] / cb);
+  return [roll * 180 / Math.PI, pitch * 180 / Math.PI, yaw * 180 / Math.PI];
 }
 
 function poseNode(key) {
@@ -1497,14 +1503,14 @@ function renderPose(joints) {
     raws.push(j.firmwareDeg);
   }
   const { p, R } = solveKinFk(raws);
-  const [a, b, c] = kinRpy(R);
-  state.pose = [p[0] * 1000, p[1] * 1000, p[2] * 1000, a, b, c];
+  const [rollDeg, pitchDeg, yawDeg] = kinRpy(R);
+  state.pose = [p[0] * 1000, p[1] * 1000, p[2] * 1000, rollDeg, pitchDeg, yawDeg];
   poseNode('x').textContent = fmt(state.pose[0], 1);
   poseNode('y').textContent = fmt(state.pose[1], 1);
   poseNode('z').textContent = fmt(state.pose[2], 1);
-  poseNode('a').textContent = fmt(a, 1);
-  poseNode('b').textContent = fmt(b, 1);
-  poseNode('c').textContent = fmt(c, 1);
+  poseNode('a').textContent = fmt(rollDeg, 1);
+  poseNode('b').textContent = fmt(pitchDeg, 1);
+  poseNode('c').textContent = fmt(yawDeg, 1);
 }
 
 function fillPoseInputs() {
