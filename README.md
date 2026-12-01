@@ -36,23 +36,26 @@ Ubuntu 上跑一个 Python 进程，把 fibre 的 USB 接口包成 REST；浏览
 
 | 项 | 要求 |
 | --- | --- |
-| 系统 | Ubuntu 20.04 / 22.04（其他发行版同理） |
+| 系统 | Ubuntu 20.04 / 22.04（其他发行版同理）；macOS 14+ 实测可跑 |
 | Python | 3.8 及以上 |
 | 机械臂 | Dummy V2 主控，USB CDC，`VID:PID = 1209:0d32` |
 | 浏览器 | Chrome / Edge，3D 视图需要 WebGL |
-| 依赖 | `fibre`、`pyserial`；`paramiko` 只有推送脚本用 |
+| 依赖 | `pyusb`、`pyserial`（pip 装）；`fibre` 已内置在 `3rdparty/CLI-Tool` |
 
 ## 部署
 
 ### 1. 装依赖
 
 ```bash
-sudo apt install -y python3-pip python3-serial
+git clone https://github.com/ZhangKeLiang0627/Dummy-HTTP.git
+cd Dummy-HTTP
+pip install -r requirements.txt     # pyusb + pyserial，Ubuntu 上也可以 sudo apt install python3-usb python3-serial
 ```
 
-`server.py` 自己只用标准库，USB 那层靠固件仓库自带的 `fibre`（PyPI 上没有这个包，
-`python3-serial` 是它要的依赖）。默认去 `/mnt/share/.../3.Software/CLI-Tool` 找，
-路径不一样就用环境变量指过去：
+`server.py` 自己只用标准库，USB 那层靠 `fibre`——它不在 PyPI 上，所以仓库把它连同上游那套
+CLI-Tool 一起放在了 `3rdparty/CLI-Tool`，**拉下来就能直接跑，不用再去路径找依赖**。
+
+想换成自己那份完整固件仓库（比如改过 fibre），用环境变量覆盖，优先级高于内置的那份：
 
 ```bash
 export DUMMY_CLI_PATH=/opt/Dummy/3.Software/CLI-Tool
@@ -160,6 +163,8 @@ Dummy-HTTP/
 ├── three.min.js        three.js r160，本地托管，不走 CDN
 ├── urdf/               URDFDummy4.urdf + meshes/*.STL，3D 镜像的真模型
 ├── panel_model.bin     简化网格，URDF 加载失败时兜底
+├── 3rdparty/CLI-Tool/  内置的 fibre（USB 通讯层）+ 上游交互式 CLI，见该目录 README
+├── requirements.txt    pyusb / pyserial
 ├── docs/               README 截图
 ├── deploy.py           推送到目标机并重启
 ├── restart_remote.py   只重启，不传文件

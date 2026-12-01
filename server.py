@@ -7,12 +7,19 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 kHomeDir = os.path.dirname(os.path.abspath(__file__))
-kDefaultCliPath = '/mnt/share/MyWorkSpace/tmp/Dummy V2任同学整理/1.Dummy V2任同学整理/3.Software/CLI-Tool'
+# fibre 不在 PyPI 上，仓库把固件那套 CLI-Tool 直接放在 3rdparty/ 里，拉下来就能跑。
+# 想用自己那份完整固件仓库的话，把 DUMMY_CLI_PATH 指过去即可覆盖。
+kDefaultCliPath = os.path.join(kHomeDir, '3rdparty', 'CLI-Tool')
 kCliPath = os.environ.get('DUMMY_CLI_PATH') or kDefaultCliPath
 if os.path.isdir(kCliPath) and kCliPath not in sys.path:
     sys.path.insert(0, kCliPath)
 
-import fibre
+try:
+    import fibre
+except ImportError as exc:
+    sys.exit('加载 fibre 失败：%s\n查找路径 %s（用 DUMMY_CLI_PATH 可以指到别处，'
+             '仓库内自带的在 3rdparty/CLI-Tool）\n依赖只差 pyusb 和 pyserial：'
+             'pip install -r requirements.txt' % (exc, kCliPath))
 
 kPort = 8770
 kBindHost = '0.0.0.0'
