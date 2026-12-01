@@ -42,23 +42,43 @@ Ubuntu 上跑一个 Python 进程，把 fibre 的 USB 接口包成 REST；浏览
 
 | 项 | 要求 |
 | --- | --- |
-| 系统 | Ubuntu 20.04 / 22.04（其他发行版同理） |
+| 系统 | Ubuntu 20.04 / 22.04（其他发行版同理）；macOS 14+ 实测可跑 |
 | Python | 3.8 及以上 |
 | 机械臂 | Dummy V2 主控，USB CDC，`VID:PID = 1209:0d32` |
 | 浏览器 | Chrome / Edge，3D 视图需要 WebGL |
-| 依赖 | `fibre`、`pyserial`；`paramiko` 只有推送脚本用 |
+| 依赖 | `pyusb`、`pyserial`（pip 装）；`fibre` 已内置在 `3rdParty/`（MIT） |
+| 系统库 | **`libusb`**，pip 装不出来：Ubuntu `libusb-1.0-0`，macOS `brew install libusb` |
+
+Ubuntu 走下面的[部署](#部署)，macOS 直接跳到[在 macOS 上部署](#在-macos-上部署)。
 
 ## 部署
 
 ### 1. 装依赖
 
 ```bash
-sudo apt install -y python3-pip python3-serial
+git clone https://github.com/ZhangKeLiang0627/Dummy-HTTP.git
+cd Dummy-HTTP
+pip install -r requirements.txt     # pyusb + pyserial
 ```
 
-`server.py` 自己只用标准库，USB 那层靠固件仓库自带的 `fibre`（PyPI 上没有这个包，
-`python3-serial` 是它要的依赖）。默认去 `/mnt/share/.../3.Software/CLI-Tool` 找，
-路径不一样就用环境变量指过去：
+`server.py` 自己只用标准库，USB 那层靠 `fibre`——它不在 PyPI 上，所以仓库把上游 CLI-Tool 里
+唯一用得上的那个包放在了 `3rdParty/fibre`，**拉下来就能直接跑，不用再去别处找路径**。
+
+但 `pyusb` 只是个壳，真正跟 USB 说话的是系统的 **libusb**，它 pip 装不出来：
+
+```bash
+# Ubuntu：python3-usb 会把它作为依赖带上；单独装也行
+sudo apt install -y libusb-1.0-0
+
+# macOS：brew 里才有（系统不自带 /usr/lib/libusb-1.0.dylib）
+brew install libusb
+```
+
+差这个库的表现是面板顶栏一直「连接失败」，日志里是 `NoBackendError`——fibre 本身能 import，
+`find_any` 拿不到后端。`python -c "import usb.backend.libusb1 as l; print(l.get_backend())"`
+打印 `None` 就是它没装。
+
+想换成自己那份完整固件仓库（比如改过 fibre），用环境变量覆盖，优先级高于内置的那份：
 
 ```bash
 export DUMMY_CLI_PATH=/opt/Dummy/3.Software/CLI-Tool
@@ -81,13 +101,22 @@ sudo udevadm trigger
 `ENV{ID_MM_DEVICE_IGNORE}="1"` 不能省。Ubuntu 默认跑 ModemManager，会把这个 CDC 设备当成
 上网卡去拨号，接口被它抢走，表现就是 `find_any` 一直超时、面板顶栏显示「连接失败」。
 
+**macOS 不用做这一步**：没有 udev，也没有 ModemManager。设备是 3 接口复合设备，
+其中 `bInterfaceClass=0x00 / bInterfaceSubClass=0x01` 那个 vendor 接口（注释里叫
+`ODrive Communication`）macOS 不绑驱动，fibre 优先选的就是它，libusb 可以直接 claim。
+
 ### 3. 启动
 
 ```bash
 python3 server.py                            # 前台，Ctrl-C 退出
 ./start.sh                                   # 后台，日志写 panel.log
 PYTHON=/opt/conda/bin/python3 ./start.sh     # 换解释器
+./start.sh stop                              # 停掉后台那个
 ```
+
+`start.sh` 两个平台通用：重复执行会先停掉旧实例再起新的，PID 记在 `.panel.pid`，
+起完顺手请求一次首页，打印 `自检 HTTP 200` 才算真起来了。`PORT` / `LOG` / `PIDFILE`
+都能用环境变量覆盖。
 
 Linux 下监听 `0.0.0.0:8770`，浏览器打开 `http://<机器 IP>:8770`。端口在 `server.py`
 顶部的 `kPort`，改完记得同步 `deploy.py` 里回读用的地址。
@@ -115,6 +144,113 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now dummy-panel
 ```
 
+## 在 macOS 上部署
+
+上面那套是 Ubuntu 的写法，Mac 上多了 brew 的 `libusb`，少了 udev / ModemManager / systemd。
+下面是完整流程，Apple Silicon（arm64）实测通过，四步走完就能开页面。
+
+### 1. 拿代码
+
+```bash
+git clone https://github.com/ZhangKeLiang0627/Dummy-HTTP.git
+cd Dummy-HTTP
+```
+
+### 2. 装依赖
+
+```bash
+# 1) libusb —— pyusb 只是个壳，真正跟 USB 说话的是它，pip 装不出来
+brew install libusb
+
+# 2) Python 3.8 以上，用 conda 建个独立环境（名字随意，这里叫 dummy）
+conda create -y -n dummy python=3.11
+conda activate dummy
+
+# 3) 仓库里那两个 pip 包（在仓库根目录执行）
+pip install -r requirements.txt
+```
+
+装完先自检，这一步能挡掉后面「面板一直连接失败」的坑：
+
+```bash
+python -c "import usb.backend.libusb1 as l; print(l.get_backend())"
+# 正常：<usb.backend.libusb1._LibUSB object at 0x...>
+# 异常：None —— libusb 没装上，回去 brew install libusb
+```
+
+### 3. 启动
+
+```bash
+python server.py
+```
+
+**不用设 `DUMMY_CLI_PATH`**，`fibre` 已经在 `3rdParty/fibre` 里，代码默认就在那儿找。
+看到这一行就成了：
+
+```
+dummy-panel listening on 0.0.0.0:8770
+```
+
+浏览器打开 `http://127.0.0.1:8770`。想后台跑，用同一个 `start.sh`（Mac 也能用）：
+
+```bash
+PYTHON=$(which python) ./start.sh    # 后台启动，日志写 panel.log，PID 记在 .panel.pid
+./start.sh stop                      # 停掉
+```
+
+停：前台 `Ctrl-C`；后台用 `./start.sh stop`。
+
+### 4. Mac 上几个跟 Ubuntu 不一样的地方
+
+| 事项 | macOS 上的情况 |
+| --- | --- |
+| udev 规则 | **不用做**，Mac 没有 udev |
+| ModemManager 抢接口 | **不用管**，Mac 没有这个服务；fibre 走的是 `0x00/0x01` 那个 vendor 接口，系统不绑驱动 |
+| `start.sh` | **能用**，已经去掉了 `setsid`（改成 `nohup`），两个平台通用 |
+| 防火墙 | 首次启动可能弹「是否允许 python 接受传入网络连接」，要点允许，否则只有本机能打开 |
+| 多出来的串口节点 | 设备还会产生 `/dev/cu.usbmodem*`（CDC 那两对接口被 `AppleUSBCDC` 占了），**不用管**，fibre 不走它 |
+| 开机自启 | 没有 systemd，需要的话自己写 `launchd` plist，或简单点用「登录项」 |
+
+### 5. 排查顺序
+
+按这个顺序查，能定位到到底卡在哪一层：
+
+```bash
+# 1) libusb 后端在不在（打印 None 就是 brew install libusb 没做）
+python -c "import usb.backend.libusb1 as l; print(l.get_backend())"
+
+# 2) 设备在不在总线上（插好、上电后应该是 1209:0d32）
+python - <<'PY'
+import usb.core
+devs = list(usb.core.find(find_all=True))
+print('USB 设备数:', len(devs))
+for d in devs:
+    print('  %04x:%04x' % (d.idVendor, d.idProduct))
+print('目标设备在不在:', any(d.idVendor == 0x1209 and d.idProduct == 0x0D32 for d in devs))
+PY
+```
+
+第 2 步的纯 shell 替代是 `ioreg -p IOUSB -w0`——设备会作为子节点挂在 XHCI 控制器下面。
+注意 `ioreg` 里的 `idVendor` 是十进制（0x1209 = 4617），直接 grep `1209` 找不到；
+另外 **`system_profiler SPUSBDataType` 在 Apple Silicon 上可能是空的**，别拿它当判据。
+
+接着看 fibre 能不能真的连上并读到角度：
+
+```bash
+python - <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(os.getcwd(), '3rdParty'))
+import fibre
+dev = fibre.find_any(path='usb', timeout=10, logger=fibre.Logger(verbose=True))
+print('serial:', getattr(dev, 'serial_number', '?'))
+dev.robot.joint_all.update_angle()
+print([round(float(getattr(dev.robot, 'joint_%d' % n).angle), 2) for n in range(1, 7)])
+PY
+```
+
+面板那边对应的状态在 `http://127.0.0.1:8770/api/state`：`status` 是 `connected` 才算通了。
+`errorMessage` 里写着 `NoBackendError` 是第 1 步的问题；`TimeoutError` 多半是线没插好，
+或者设备被别的进程占着（一个 USB 同时只能有一个进程连，旧的 `server.py` 要先 `pkill`）。
 ## 从开发机推送
 
 `deploy.py` 走 SSH/SFTP 传文件：`server.py`、`index.html`、`three.min.js`、`panel_model.bin`
@@ -170,11 +306,28 @@ Dummy-HTTP/
 ├── three.min.js        three.js r160，本地托管，不走 CDN
 ├── urdf/               URDFDummy4.urdf + meshes/*.STL，3D 镜像的真模型
 ├── panel_model.bin     简化网格，URDF 加载失败时兜底
+├── 3rdParty/fibre/     USB 通讯层，MIT（见 3rdParty/fibre/LICENSE）
+├── requirements.txt    pyusb / pyserial
 ├── docs/               README 截图
 ├── deploy.py           推送到目标机并重启
 ├── restart_remote.py   只重启，不传文件
-└── start.sh            目标机本地启动脚本
+└── start.sh            本地后台启动脚本，Ubuntu / macOS 通用
 ```
+
+## 第三方代码
+
+`3rdParty/fibre` 是 ODrive 的 fibre 协议 PC 端实现，Dummy-Robot 的固件把这套协议用在了机械臂主控上，
+本仓库只取了它的 Python 包：
+
+| 项 | 值 |
+| --- | --- |
+| 上游 | https://github.com/odriverobotics/ODrive ，`Firmware/fibre/python` |
+| 中转 | https://github.com/peng-zhihui/Dummy-Robot ，`3.Software/CLI-Tool/fibre` |
+| 快照 | Dummy-Robot `84453f1`（2022-10-21） |
+| 许可 | MIT，Copyright (c) 2016-2018 ODrive Robotics，全文见 `3rdParty/fibre/LICENSE` |
+
+MIT 要求分发时保留版权声明与许可声明，所以 `3rdParty/fibre/LICENSE` 不要删。
+上游 `Dummy-Robot` 仓库本身没有 LICENSE 文件，它的 `ref_tool/`、`run_shell.py` 因此没有收进来。
 
 ## 接口
 

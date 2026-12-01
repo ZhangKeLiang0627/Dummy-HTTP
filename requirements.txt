@@ -1,0 +1,8 @@
+# 运行 server.py 所需的两个 pip 包
+# fibre 本身不在 PyPI，已经放在 3rdParty/fibre 里，不需要在这里装
+#
+# 注意 pyusb 还需要系统的 libusb（pip 装不出来）：
+#   Ubuntu: sudo apt install -y libusb-1.0-0
+#   macOS : brew install libusb
+pyusb>=1.2
+pyserial>=3.5
