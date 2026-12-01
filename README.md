@@ -105,7 +105,12 @@ sudo udevadm trigger
 python3 server.py                            # 前台，Ctrl-C 退出
 ./start.sh                                   # 后台，日志写 panel.log
 PYTHON=/opt/conda/bin/python3 ./start.sh     # 换解释器
+./start.sh stop                              # 停掉后台那个
 ```
+
+`start.sh` 两个平台通用：重复执行会先停掉旧实例再起新的，PID 记在 `.panel.pid`，
+起完顺手请求一次首页，打印 `自检 HTTP 200` 才算真起来了。`PORT` / `LOG` / `PIDFILE`
+都能用环境变量覆盖。
 
 Linux 下监听 `0.0.0.0:8770`，浏览器打开 `http://<机器 IP>:8770`。端口在 `server.py`
 顶部的 `kPort`，改完记得同步 `deploy.py` 里回读用的地址。
@@ -180,13 +185,14 @@ python server.py
 dummy-panel listening on 0.0.0.0:8770
 ```
 
-浏览器打开 `http://127.0.0.1:8770`。想后台跑、日志落文件：
+浏览器打开 `http://127.0.0.1:8770`。想后台跑，用同一个 `start.sh`（Mac 也能用）：
 
 ```bash
-nohup python server.py > panel.log 2>&1 &
+PYTHON=$(which python) ./start.sh    # 后台启动，日志写 panel.log，PID 记在 .panel.pid
+./start.sh stop                      # 停掉
 ```
 
-停：前台 `Ctrl-C`，后台 `pkill -f server.py`。
+停：前台 `Ctrl-C`；后台用 `./start.sh stop`。
 
 ### 4. Mac 上几个跟 Ubuntu 不一样的地方
 
@@ -194,7 +200,7 @@ nohup python server.py > panel.log 2>&1 &
 | --- | --- |
 | udev 规则 | **不用做**，Mac 没有 udev |
 | ModemManager 抢接口 | **不用管**，Mac 没有这个服务；fibre 走的是 `0x00/0x01` 那个 vendor 接口，系统不绑驱动 |
-| `start.sh` | **别用**，里面用了 `setsid`，macOS 没有这个命令。用上面那行 `nohup` |
+| `start.sh` | **能用**，已经去掉了 `setsid`（改成 `nohup`），两个平台通用 |
 | 防火墙 | 首次启动可能弹「是否允许 python 接受传入网络连接」，要点允许，否则只有本机能打开 |
 | 多出来的串口节点 | 设备还会产生 `/dev/cu.usbmodem*`（CDC 那两对接口被 `AppleUSBCDC` 占了），**不用管**，fibre 不走它 |
 | 开机自启 | 没有 systemd，需要的话自己写 `launchd` plist，或简单点用「登录项」 |
@@ -295,7 +301,7 @@ Dummy-HTTP/
 ├── docs/               README 截图
 ├── deploy.py           推送到目标机并重启
 ├── restart_remote.py   只重启，不传文件
-└── start.sh            目标机本地启动脚本
+└── start.sh            本地后台启动脚本，Ubuntu / macOS 通用
 ```
 
 ## 第三方代码
