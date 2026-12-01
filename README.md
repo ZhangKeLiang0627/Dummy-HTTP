@@ -41,6 +41,9 @@ Ubuntu 上跑一个 Python 进程，把 fibre 的 USB 接口包成 REST；浏览
 | 机械臂 | Dummy V2 主控，USB CDC，`VID:PID = 1209:0d32` |
 | 浏览器 | Chrome / Edge，3D 视图需要 WebGL |
 | 依赖 | `pyusb`、`pyserial`（pip 装）；`fibre` 已内置在 `3rdParty/`（MIT） |
+| 系统库 | **`libusb`**，pip 装不出来：Ubuntu `libusb-1.0-0`，macOS `brew install libusb` |
+
+Ubuntu 走下面的[部署](#部署)，macOS 直接跳到[在 macOS 上部署](#在-macos-上部署)。
 
 ## 部署
 
@@ -130,6 +133,112 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now dummy-panel
 ```
 
+## 在 macOS 上部署
+
+上面那套是 Ubuntu 的写法，Mac 上多了 brew 的 `libusb`，少了 udev / ModemManager / systemd。
+下面是完整流程，Apple Silicon（arm64）实测通过，四步走完就能开页面。
+
+### 1. 拿代码
+
+```bash
+git clone https://github.com/ZhangKeLiang0627/Dummy-HTTP.git
+cd Dummy-HTTP
+```
+
+### 2. 装依赖
+
+```bash
+# 1) libusb —— pyusb 只是个壳，真正跟 USB 说话的是它，pip 装不出来
+brew install libusb
+
+# 2) Python 3.8 以上，用 conda 建个独立环境（名字随意，这里叫 dummy）
+conda create -y -n dummy python=3.11
+conda activate dummy
+
+# 3) 仓库里那两个 pip 包（在仓库根目录执行）
+pip install -r requirements.txt
+```
+
+装完先自检，这一步能挡掉后面「面板一直连接失败」的坑：
+
+```bash
+python -c "import usb.backend.libusb1 as l; print(l.get_backend())"
+# 正常：<usb.backend.libusb1._LibUSB object at 0x...>
+# 异常：None —— libusb 没装上，回去 brew install libusb
+```
+
+### 3. 启动
+
+```bash
+python server.py
+```
+
+**不用设 `DUMMY_CLI_PATH`**，`fibre` 已经在 `3rdParty/fibre` 里，代码默认就在那儿找。
+看到这一行就成了：
+
+```
+dummy-panel listening on 0.0.0.0:8770
+```
+
+浏览器打开 `http://127.0.0.1:8770`。想后台跑、日志落文件：
+
+```bash
+nohup python server.py > panel.log 2>&1 &
+```
+
+停：前台 `Ctrl-C`，后台 `pkill -f server.py`。
+
+### 4. Mac 上几个跟 Ubuntu 不一样的地方
+
+| 事项 | macOS 上的情况 |
+| --- | --- |
+| udev 规则 | **不用做**，Mac 没有 udev |
+| ModemManager 抢接口 | **不用管**，Mac 没有这个服务；fibre 走的是 `0x00/0x01` 那个 vendor 接口，系统不绑驱动 |
+| `start.sh` | **别用**，里面用了 `setsid`，macOS 没有这个命令。用上面那行 `nohup` |
+| 防火墙 | 首次启动可能弹「是否允许 python 接受传入网络连接」，要点允许，否则只有本机能打开 |
+| 多出来的串口节点 | 设备还会产生 `/dev/cu.usbmodem*`（CDC 那两对接口被 `AppleUSBCDC` 占了），**不用管**，fibre 不走它 |
+| 开机自启 | 没有 systemd，需要的话自己写 `launchd` plist，或简单点用「登录项」 |
+
+### 5. 排查顺序
+
+按这个顺序查，能定位到到底卡在哪一层：
+
+```bash
+# 1) libusb 后端在不在（打印 None 就是 brew install libusb 没做）
+python -c "import usb.backend.libusb1 as l; print(l.get_backend())"
+
+# 2) 设备在不在总线上（插好、上电后应该是 1209:0d32）
+python - <<'PY'
+import usb.core
+devs = list(usb.core.find(find_all=True))
+print('USB 设备数:', len(devs))
+for d in devs:
+    print('  %04x:%04x' % (d.idVendor, d.idProduct))
+print('目标设备在不在:', any(d.idVendor == 0x1209 and d.idProduct == 0x0D32 for d in devs))
+PY
+```
+
+第 2 步的纯 shell 替代是 `ioreg -p IOUSB -w0`——设备会作为子节点挂在 XHCI 控制器下面。
+注意 `ioreg` 里的 `idVendor` 是十进制（0x1209 = 4617），直接 grep `1209` 找不到；
+另外 **`system_profiler SPUSBDataType` 在 Apple Silicon 上可能是空的**，别拿它当判据。
+
+接着看 fibre 能不能真的连上并读到角度：
+
+```bash
+python - <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(os.getcwd(), '3rdParty'))
+import fibre
+dev = fibre.find_any(path='usb', timeout=10, logger=fibre.Logger(verbose=True))
+print('serial:', getattr(dev, 'serial_number', '?'))
+dev.robot.joint_all.update_angle()
+print([round(float(getattr(dev.robot, 'joint_%d' % n).angle), 2) for n in range(1, 7)])
+PY
+```
+
+面板那边对应的状态在 `http://127.0.0.1:8770/api/state`：`status` 是 `connected` 才算通了。
+`errorMessage` 里写着 `NoBackendError` 是第 1 步的问题；`TimeoutError` 多半是线没插好，
+或者设备被别的进程占着（一个 USB 同时只能有一个进程连，旧的 `server.py` 要先 `pkill`）。
 ## 从开发机推送
 
 `deploy.py` 走 SSH/SFTP 传文件：`server.py`、`index.html`、`three.min.js`、`panel_model.bin`
