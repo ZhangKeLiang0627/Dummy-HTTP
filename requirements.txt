@@ -1,4 +1,4 @@
 # 运行 server.py 所需的两个 pip 包
-# fibre 本身不在 PyPI，已经放在 3rdparty/CLI-Tool/ 里，不需要在这里装
+# fibre 本身不在 PyPI，已经放在 3rdParty/fibre 里，不需要在这里装
 pyusb>=1.2
 pyserial>=3.5
