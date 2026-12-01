@@ -1411,21 +1411,6 @@ function fkJointAngle(rawDeg, i) {
   return kFkSign[i] * (rawDeg + kFkInitPose[i]) + kFkDhHome[i];
 }
 
-function solveFk(rawDeg) {
-  let frame = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-  let x = 0, y = 0, z = 0;
-  const points = [];
-  for (let i = 0; i < 6; i++) {
-    frame = fkMultiply(frame, fkFrame(fkJointAngle(rawDeg[i], i), kFkDhAlpha[i]));
-    const link = kFkLink[i];
-    x += frame[0] * link[0] + frame[1] * link[1] + frame[2] * link[2];
-    y += frame[3] * link[0] + frame[4] * link[1] + frame[5] * link[2];
-    z += frame[6] * link[0] + frame[7] * link[1] + frame[8] * link[2];
-    points.push([x, y, z]);
-  }
-  return points;
-}
-
 const kKinLinkBase = [0.035, -0.109, 0.0];
 const kKinLinkArm = [0.146, 0.0, 0.0];
 const kKinLinkElbow = [-0.052, 0.0, 0.115];
@@ -1574,6 +1559,7 @@ function partKind(name) {
 
 const mirror = {
   ready: false,
+  offline: true,
   target: kModelHome.slice(),
   current: kModelHome.slice(),
   nodes: [],
@@ -2552,16 +2538,23 @@ function tickMirror() {
 }
 
 function refreshMirrorHud() {
-  const tcp = solveFk(mirror.current)[5];
-  document.getElementById('mirrorX').textContent = (tcp[0] * 1000).toFixed(0) + ' mm';
-  document.getElementById('mirrorY').textContent = (tcp[1] * 1000).toFixed(0) + ' mm';
-  document.getElementById('mirrorZ').textContent = (tcp[2] * 1000).toFixed(0) + ' mm';
-  document.getElementById('mirrorReach').textContent =
-    (Math.hypot(tcp[0], tcp[1], tcp[2]) * 1000).toFixed(0) + ' mm';
+  if (mirror.offline) {
+    for (const id of ['mirrorX', 'mirrorY', 'mirrorZ', 'mirrorReach']) {
+      document.getElementById(id).textContent = '--';
+    }
+  } else {
+    const { p } = solveKinFk(mirror.target);
+    document.getElementById('mirrorX').textContent = fmt(p[0] * 1000, 1) + ' mm';
+    document.getElementById('mirrorY').textContent = fmt(p[1] * 1000, 1) + ' mm';
+    document.getElementById('mirrorZ').textContent = fmt(p[2] * 1000, 1) + ' mm';
+    document.getElementById('mirrorReach').textContent =
+      fmt(Math.hypot(p[0], p[1], p[2]) * 1000, 1) + ' mm';
+  }
   if (teach.joint >= 0) updateTeachHud();
 }
 
 function updateMirror(joints, offline) {
+  mirror.offline = offline;
   if (!mirror.ready) return;
   if (offline) {
     if (teach.enabled) setTeachEnabled(false);
