@@ -7,7 +7,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 kHomeDir = os.path.dirname(os.path.abspath(__file__))
-# fibre 不在 PyPI 上，仓库把它整个放在 3rdParty/ 里（MIT，见 3rdParty/fibre/LICENSE.md），
+# fibre 不在 PyPI 上，仓库把它整个放在 3rdParty/ 里（MIT，见 3rdParty/fibre/LICENSE），
 # 拉下来就能跑。想用自己那份完整固件仓库的话，把 DUMMY_CLI_PATH 指过去即可覆盖。
 kDefaultCliPath = os.path.join(kHomeDir, '3rdParty')
 kCliPath = os.environ.get('DUMMY_CLI_PATH') or kDefaultCliPath

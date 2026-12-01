@@ -49,11 +49,25 @@ Ubuntu 上跑一个 Python 进程，把 fibre 的 USB 接口包成 REST；浏览
 ```bash
 git clone https://github.com/ZhangKeLiang0627/Dummy-HTTP.git
 cd Dummy-HTTP
-pip install -r requirements.txt     # pyusb + pyserial，Ubuntu 上也可以 sudo apt install python3-usb python3-serial
+pip install -r requirements.txt     # pyusb + pyserial
 ```
 
-`server.py` 自己只用标准库，USB 那层靠 `fibre`——它不在 PyPI 上，所以仓库把它连同上游那套
-CLI-Tool 里唯一用得上的那个包一起放在了 `3rdParty/fibre`，**拉下来就能直接跑，不用再去路径找依赖**。
+`server.py` 自己只用标准库，USB 那层靠 `fibre`——它不在 PyPI 上，所以仓库把上游 CLI-Tool 里
+唯一用得上的那个包放在了 `3rdParty/fibre`，**拉下来就能直接跑，不用再去别处找路径**。
+
+但 `pyusb` 只是个壳，真正跟 USB 说话的是系统的 **libusb**，它 pip 装不出来：
+
+```bash
+# Ubuntu：python3-usb 会把它作为依赖带上；单独装也行
+sudo apt install -y libusb-1.0-0
+
+# macOS：brew 里才有（系统不自带 /usr/lib/libusb-1.0.dylib）
+brew install libusb
+```
+
+差这个库的表现是面板顶栏一直「连接失败」，日志里是 `NoBackendError`——fibre 本身能 import，
+`find_any` 拿不到后端。`python -c "import usb.backend.libusb1 as l; print(l.get_backend())"`
+打印 `None` 就是它没装。
 
 想换成自己那份完整固件仓库（比如改过 fibre），用环境变量覆盖，优先级高于内置的那份：
 
@@ -77,6 +91,10 @@ sudo udevadm trigger
 
 `ENV{ID_MM_DEVICE_IGNORE}="1"` 不能省。Ubuntu 默认跑 ModemManager，会把这个 CDC 设备当成
 上网卡去拨号，接口被它抢走，表现就是 `find_any` 一直超时、面板顶栏显示「连接失败」。
+
+**macOS 不用做这一步**：没有 udev，也没有 ModemManager。设备是 3 接口复合设备，
+其中 `bInterfaceClass=0x00 / bInterfaceSubClass=0x01` 那个 vendor 接口（注释里叫
+`ODrive Communication`）macOS 不绑驱动，fibre 优先选的就是它，libusb 可以直接 claim。
 
 ### 3. 启动
 
@@ -163,13 +181,28 @@ Dummy-HTTP/
 ├── three.min.js        three.js r160，本地托管，不走 CDN
 ├── urdf/               URDFDummy4.urdf + meshes/*.STL，3D 镜像的真模型
 ├── panel_model.bin     简化网格，URDF 加载失败时兜底
-├── 3rdParty/fibre/     USB 通讯层，MIT，见 3rdParty/README.md
+├── 3rdParty/fibre/     USB 通讯层，MIT（见 3rdParty/fibre/LICENSE）
 ├── requirements.txt    pyusb / pyserial
 ├── docs/               README 截图
 ├── deploy.py           推送到目标机并重启
 ├── restart_remote.py   只重启，不传文件
 └── start.sh            目标机本地启动脚本
 ```
+
+## 第三方代码
+
+`3rdParty/fibre` 是 ODrive 的 fibre 协议 PC 端实现，Dummy-Robot 的固件把这套协议用在了机械臂主控上，
+本仓库只取了它的 Python 包：
+
+| 项 | 值 |
+| --- | --- |
+| 上游 | https://github.com/odriverobotics/ODrive ，`Firmware/fibre/python` |
+| 中转 | https://github.com/peng-zhihui/Dummy-Robot ，`3.Software/CLI-Tool/fibre` |
+| 快照 | Dummy-Robot `84453f1`（2022-10-21） |
+| 许可 | MIT，Copyright (c) 2016-2018 ODrive Robotics，全文见 `3rdParty/fibre/LICENSE` |
+
+MIT 要求分发时保留版权声明与许可声明，所以 `3rdParty/fibre/LICENSE` 不要删。
+上游 `Dummy-Robot` 仓库本身没有 LICENSE 文件，它的 `ref_tool/`、`run_shell.py` 因此没有收进来。
 
 ## 接口
 
