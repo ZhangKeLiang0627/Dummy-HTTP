@@ -383,11 +383,11 @@
   .mirror-hud b { color: var(--text); font-weight: 600; }
   .mirror-tipbar {
     position: absolute; left: 108px; right: 12px; top: 12px;
-    display: flex; align-items: flex-start; justify-content: flex-end; gap: 8px;
+    display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: flex-end; gap: 8px;
     pointer-events: none;
   }
   .mirror-tip {
-    flex: 1 1 auto; min-width: 0; text-align: right; line-height: 1.35;
+    flex: 1 0 100%; min-width: 0; order: 2; text-align: right; line-height: 1.35;
     font-size: 12px; color: var(--dim2);
   }
   .mirror-reset {
@@ -397,6 +397,8 @@
     background: rgba(10,13,19,.72); border: 1px solid var(--line2);
   }
   .mirror-reset:hover { color: var(--text); border-color: var(--accent); }
+  .mirror-reset:disabled { opacity: .38; cursor: default; }
+  .mirror-reset:disabled:hover { color: var(--dim); border-color: var(--line2); }
   .mirror-teach {
     position: absolute; left: 12px; top: 12px;
     font-size: 12px; letter-spacing: .3px; color: var(--dim);
@@ -627,6 +629,8 @@
       </div>
       <div class="mirror-tipbar">
         <div class="mirror-tip">拖动旋转 · 右键/Shift 拖动平移 · 滚轮缩放</div>
+        <button class="mirror-reset" id="ghostClear" type="button" disabled
+                title="隐藏当前影子；再改 XYZ/ABC 或点移动到此位姿时会重新出现">消除影子</button>
         <button class="mirror-reset" id="mirrorReset" type="button">复位视角</button>
       </div>
       <button class="mirror-teach" id="teachToggle" type="button">拖动试教</button>
@@ -641,6 +645,7 @@
 <script src="/three.min.js"></script>
 <script>
 const kJoints = [1, 2, 3, 4, 5, 6];
+const kPoseKeys = ['x', 'y', 'z', 'a', 'b', 'c'];
 const state = {
   data: null,
   cards: {},
@@ -1374,6 +1379,10 @@ document.getElementById('btnResetCoords').addEventListener('click', async () => 
 });
 document.getElementById('btnPoseFill').addEventListener('click', fillPoseInputs);
 document.getElementById('btnPoseMove').addEventListener('click', movePose);
+document.getElementById('ghostClear').addEventListener('click', hideGhost);
+for (const key of kPoseKeys) {
+  document.querySelector('[data-goto' + key + ']').addEventListener('input', previewGhostFromInputs);
+}
 const kFkInitPose = [0, -73, 180, 0, 0, 0];
 const kFkDhHome = [0, -90, 90, -180, 180, -180];
 const kFkDhAlpha = [-90, 0, 90, -90, 90, 0];
@@ -1473,6 +1482,10 @@ const kKinLew2 = kKinLinkElbow[0] * kKinLinkElbow[0] + kKinLinkElbow[2] * kKinLi
 const kKinLew = Math.sqrt(kKinLew2);
 const kKinAtanE = Math.atan(Math.abs(kKinLinkElbow[0]) / kKinLinkElbow[2]);
 const kFirmwareJointLimit = [[-170, 170], [-75, 90], [0, 180], [-180, 180], [-100, 120], [-720, 720]];
+const kKinIkMaxPosErr = 0.001;
+const kKinIkMaxRotErr = 0.002;
+const kKinLimitSlack = 0.02;
+const kKinSingularGap = 0.001;
 
 function kinEulerToMat(rollDeg, pitchDeg, yawDeg) {
   const r = rollDeg * Math.PI / 180;
@@ -1487,8 +1500,8 @@ function kinEulerToMat(rollDeg, pitchDeg, yawDeg) {
 }
 
 function kinWrapPi(rad) {
-  if (rad > Math.PI) return rad - Math.PI;
-  if (rad < -Math.PI) return rad + Math.PI;
+  if (rad > Math.PI) return rad - 2 * Math.PI;
+  if (rad < -Math.PI) return rad + 2 * Math.PI;
   return rad;
 }
 
@@ -1516,10 +1529,10 @@ function solveKinIk(poseDeg) {
     const atanA = Math.atan2(l1sw[1], l1sw[0]);
 
     const qa = [[0, 0], [0, 0]];
-    if (Math.abs(kKinLse + kKinLew - lsw) <= 1e-6) {
+    if (Math.abs(kKinLse + kKinLew - lsw) <= kKinSingularGap) {
       qa[0][0] = atanA;
       qa[1][0] = atanA;
-    } else if (Math.abs(lsw - Math.abs(kKinLse - kKinLew)) <= 1e-6) {
+    } else if (Math.abs(lsw - Math.abs(kKinLse - kKinLew)) <= kKinSingularGap) {
       qa[0][0] = atanA;
       qa[1][0] = atanA;
       qa[0][1] = (arm === 0 ? 1 : -1) * Math.PI;
@@ -1601,16 +1614,40 @@ function solveKinIk(poseDeg) {
 
 function withinFirmwareLimits(jointDeg) {
   for (let i = 0; i < 6; i++) {
-    if (jointDeg[i] > kFirmwareJointLimit[i][1] || jointDeg[i] < kFirmwareJointLimit[i][0]) return false;
+    if (jointDeg[i] > kFirmwareJointLimit[i][1] + kKinLimitSlack ||
+        jointDeg[i] < kFirmwareJointLimit[i][0] - kKinLimitSlack) return false;
   }
   return true;
+}
+
+function clampToFirmwareLimits(jointDeg) {
+  return jointDeg.map((deg, i) =>
+    Math.min(Math.max(deg, kFirmwareJointLimit[i][0]), kFirmwareJointLimit[i][1]));
+}
+
+function kinNearestAngle(deg, reference) {
+  return deg + 360 * Math.round((reference - deg) / 360);
+}
+
+function kinPoseError(solve, poseDeg) {
+  const back = solveKinFk(solve.map((deg, i) => deg - kKinJointOffset[i]));
+  const position = Math.hypot(back.p[0] - poseDeg[0] / 1000, back.p[1] - poseDeg[1] / 1000,
+                              back.p[2] - poseDeg[2] / 1000);
+  const target = kinEulerToMat(poseDeg[3], poseDeg[4], poseDeg[5]);
+  let rotation = 0;
+  for (let i = 0; i < 9; i++) rotation = Math.max(rotation, Math.abs(back.R[i] - target[i]));
+  return { position, rotation };
 }
 
 function pickKinIk(poseDeg, currentJointDeg) {
   let best = null;
   let bestSpan = Infinity;
-  for (const solve of solveKinIk(poseDeg)) {
-    if (!withinFirmwareLimits(solve)) continue;
+  for (const raw of solveKinIk(poseDeg)) {
+    const near = raw.map((deg, i) => kinNearestAngle(deg, currentJointDeg[i]));
+    if (!withinFirmwareLimits(near)) continue;
+    const solve = clampToFirmwareLimits(near);
+    const error = kinPoseError(solve, poseDeg);
+    if (error.position > kKinIkMaxPosErr || error.rotation > kKinIkMaxRotErr) continue;
     let span = 0;
     for (let i = 0; i < 6; i++) span = Math.max(span, Math.abs(solve[i] - currentJointDeg[i]));
     if (span < bestSpan) {
@@ -1656,17 +1693,16 @@ function renderPose(joints) {
 
 function fillPoseInputs() {
   if (!state.pose) { toast('还没读到关节角度，等一轮刷新', 'err'); return; }
-  const keys = ['x', 'y', 'z', 'a', 'b', 'c'];
-  keys.forEach((key, i) => {
+  kPoseKeys.forEach((key, i) => {
     document.querySelector('[data-goto' + key + ']').value = state.pose[i].toFixed(2);
   });
+  previewGhostFromInputs();
   toast('已填入当前位姿', 'ok');
 }
 
 async function movePose() {
-  const keys = ['x', 'y', 'z', 'a', 'b', 'c'];
-  const vals = keys.map(key => parseFloat(document.querySelector('[data-goto' + key + ']').value));
-  const empty = keys.filter((_, i) => !isFinite(vals[i]));
+  const vals = kPoseKeys.map(key => parseFloat(document.querySelector('[data-goto' + key + ']').value));
+  const empty = kPoseKeys.filter((_, i) => !isFinite(vals[i]));
   if (empty.length) { toast('目标 ' + empty.join('/').toUpperCase() + ' 还没填', 'err'); return; }
   if (!confirm('六轴联动到：\n\nX ' + vals[0].toFixed(1) + '  Y ' + vals[1].toFixed(1) +
                '  Z ' + vals[2].toFixed(1) + ' mm\nA ' + vals[3].toFixed(1) + '  B ' +
@@ -1677,7 +1713,7 @@ async function movePose() {
   if (!mirror.offline && mirror.target.every(Number.isFinite)) {
     const currentJoints = mirror.target.map((deg, i) => deg + kKinJointOffset[i]);
     const solved = pickKinIk(vals, currentJoints);
-    if (solved) ghostShown = showGhost(solved.map((deg, i) => deg - kKinJointOffset[i]));
+    if (solved) ghostShown = showGhost(solved.map((deg, i) => deg - kKinJointOffset[i]), kGhostModeFollow);
   }
   try {
     const res = await post('/api/movepose', {
@@ -1748,11 +1784,14 @@ const kGhostSettleMs = 400;
 const kGhostHoldMs = 600;
 const kGhostFadeMs = 600;
 const kGhostMaxMs = 20000;
+const kGhostModeFollow = 'follow';
+const kGhostModeHold = 'hold';
 
 const ghost = {
   tree: null,
   material: null,
   joints: null,
+  mode: kGhostModeFollow,
   active: false,
   opacity: 0,
   shownAt: 0,
@@ -2504,9 +2543,10 @@ function buildGhostTcp() {
   mirror.scene.add(ghost.gapLine);
 }
 
-function showGhost(motorDeg) {
+function showGhost(motorDeg, mode) {
   if (!ghost.tree) return false;
   ghost.joints = motorDeg.slice();
+  ghost.mode = mode || kGhostModeFollow;
   ghost.active = true;
   ghost.opacity = kGhostOpacity;
   ghost.shownAt = performance.now();
@@ -2547,7 +2587,8 @@ function updateGhostTcp() {
 
 function tickGhost() {
   const now = performance.now();
-  if (ghost.active) {
+  syncGhostClearButton();
+  if (ghost.active && ghost.mode === kGhostModeFollow) {
     let span = 0;
     for (let i = 0; i < 6; i++) span = Math.max(span, Math.abs(mirror.current[i] - ghost.joints[i]));
     const held = now - ghost.shownAt >= kGhostHoldMs;
@@ -2570,6 +2611,43 @@ function tickGhost() {
     }
   }
   updateGhostTcp();
+}
+
+function syncGhostClearButton() {
+  const button = document.getElementById('ghostClear');
+  if (!button) return;
+  const usable = Boolean(ghost.tree && ghost.tree.root.visible);
+  if (button.disabled === !usable) return;
+  button.disabled = !usable;
+}
+
+function ghostPoseFromInputs() {
+  if (!state.pose) return null;
+  return kPoseKeys.map((key, i) => {
+    const value = parseFloat(document.querySelector('[data-goto' + key + ']').value);
+    return Number.isFinite(value) ? value : state.pose[i];
+  });
+}
+
+let ghostRejectKey = '';
+
+function previewGhostFromInputs() {
+  if (!ghost.tree || mirror.offline) { hideGhost(); return; }
+  const pose = ghostPoseFromInputs();
+  if (!pose) { hideGhost(); return; }
+  const currentJoints = mirror.target.map((deg, i) => deg + kKinJointOffset[i]);
+  const solved = pickKinIk(pose, currentJoints);
+  if (!solved) {
+    hideGhost();
+    const key = pose.join(',');
+    if (key !== ghostRejectKey) {
+      ghostRejectKey = key;
+      toast('这个位姿解不出来：超工作空间或超关节限位，影子不画', 'err');
+    }
+    return;
+  }
+  ghostRejectKey = '';
+  showGhost(solved.map((deg, i) => deg - kKinJointOffset[i]), kGhostModeHold);
 }
 
 async function loadArmModel() {
