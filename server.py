@@ -46,9 +46,7 @@ kCommandModeTargetPoint = 2
 kCommandModeHold = 4
 kRgbModeMin = 0
 kRgbModeMax = 5
-kScanHzMin = 30
-kScanHzMax = 60
-kScanHzDefault = 40
+kScanHzDefault = 80
 kScanMaxPoints = 1500
 kScanMaxStepDeg = 8.0
 kScanStartGapDeg = 25.0
@@ -57,8 +55,16 @@ kScanSpeedMinDeg = 1.0
 kScanSpeedMaxDeg = 45.0
 kScanMaxLaps = 50
 kScanMotorSpeedMax = 7.0
+kScanMotorSpeedMin = 0.005
 kScanTailSettleSec = 0.6
-kScanDeadbandDeg = 0.004
+kScanDeadbandDeg = 0.002
+kScanChannelPanel = 'panel'
+kScanChannelFirmware = 'firmware'
+kScanHzFirmware = 50
+kFirmwareJointHome = [0.0, -73.0, 180.0, 0.0, 0.0, 0.0]
+kFirmwareJointSpeedDefault = 30.0
+kFirmwareJointSpeedPerDeg = 100.0 / 72.0
+kFirmwareMinSpanDeg = 0.05
 kParamsFile = os.path.join(kHomeDir, 'panel_params.json')
 kJointsFile = os.path.join(kHomeDir, 'panel_joints.json')
 
@@ -199,7 +205,8 @@ class RobotSession:
         self.logLines = collections.deque(maxlen=300)
         self.blockedLines = collections.deque(maxlen=50)
         self.scanState = dict(running=False, index=0, total=0, laps=1, error='',
-                              speed=0.0, period=0.0, elapsed=0.0, lagDeg=0.0, lagJoint=0)
+                              speed=0.0, period=0.0, elapsed=0.0, lagDeg=0.0, lagJoint=0,
+                              channel=kScanChannelFirmware)
         self.scanStop = threading.Event()
         self.scanThread = None
 
@@ -240,6 +247,12 @@ class RobotSession:
         firmwareDeg = displayDeg - self.jointState[n]['displayOffset']
         signedDeg = -firmwareDeg if static['inverse'] else firmwareDeg
         return signedDeg / 360.0 * static['reduction']
+
+    def firmwareJointOf(self, n, displayDeg):
+        return displayDeg - self.jointState[n]['displayOffset'] + kFirmwareJointHome[n - 1]
+
+    def firmwareSpeedOf(self, peakDegPerSec):
+        return min(100.0, max(1.0, peakDegPerSec * kFirmwareJointSpeedPerDeg))
 
     def connectBlocking(self):
         with self.lock:
@@ -434,7 +447,7 @@ class RobotSession:
             raise RuntimeError('定点扫描正在跑（%d/%d 点），先点「停止」再%s'
                                % (self.scanState['index'], self.scanState['total'], label))
 
-    def startScan(self, points, periodSec, speedDeg, laps=1):
+    def startScan(self, points, periodSec, speedDeg, laps=1, channel=kScanChannelFirmware):
         with self.lock:
             if self.status != 'connected' or self.device is None:
                 raise RuntimeError('device not connected')
@@ -447,6 +460,7 @@ class RobotSession:
             if off:
                 raise RuntimeError('%s 处于失能状态，六轴联动会拽着它们走。先全部使能。'
                                    % ','.join('J%d' % n for n in off))
+            channel = kScanChannelPanel if channel == kScanChannelPanel else kScanChannelFirmware
             waypoints = self.scanWaypoints(points)
             periodSec = min(600.0, max(2.0, float(periodSec or 0)))
             speedDeg = min(kScanSpeedMaxDeg, max(kScanSpeedMinDeg, float(speedDeg or 0)))
@@ -466,15 +480,31 @@ class RobotSession:
                                    '先点「移动到此位姿」走到扫描起点，别让第一帧就跨这么大'
                                    % (gap, gapJoint, kScanStartGapDeg))
             self.holdControlLoop()
+            if channel == kScanChannelFirmware:
+                self.alignFirmwareTarget(waypoints[0])
+                self.armControlLoop()
             self.scanStop.clear()
             self.scanState.update(running=True, index=0, total=len(waypoints) * laps, laps=laps,
                                   error='', speed=speedDeg, period=periodSec, elapsed=0.0,
-                                  lagDeg=0.0, lagJoint=0)
-        self.log('扫描下发：%d 点 × %d 圈 / %.1f s每圈 / %.1f deg/s，起手点最大差 %.1f°'
-                 % (len(waypoints), laps, periodSec, speedDeg, gap))
+                                  lagDeg=0.0, lagJoint=0, channel=channel)
+        self.log('扫描下发：%d 点 × %d 圈 / %.1f s每圈 / %.1f deg/s / %s 通道，起手点最大差 %.1f°'
+                 % (len(waypoints), laps, periodSec, speedDeg,
+                    '固件 200 Hz 补发' if channel == kScanChannelFirmware else '面板逐轴',
+                    gap))
         self.scanThread = threading.Thread(target=self.scanLoop,
-                                           args=(waypoints, periodSec, speedDeg, laps), daemon=True)
+                                           args=(waypoints, periodSec, speedDeg, laps, channel),
+                                           daemon=True)
         self.scanThread.start()
+
+    def alignFirmwareTarget(self, targetDisplay):
+        if self.device is None:
+            return
+        joints = [self.firmwareJointOf(n, targetDisplay[n - 1]) for n in range(1, 7)]
+        current = [self.firmwareJointOf(n, self.displayDegOf(n, self.anglesRaw[n]))
+                   for n in range(1, 7)]
+        if max(abs(joints[k] - current[k]) for k in range(6)) < kFirmwareMinSpanDeg:
+            joints[5] += kFirmwareMinSpanDeg
+        self.device.robot.move_j(*joints)
         return self.scanState
 
     def scanWaypoints(self, points):
@@ -521,27 +551,50 @@ class RobotSession:
                 worstJoint = n
         return worst, worstJoint
 
-    def scanLoop(self, waypoints, periodSec, speedDeg, laps=1):
+    def scanLoop(self, waypoints, periodSec, speedDeg, laps=1, channel=kScanChannelFirmware):
         total = len(waypoints)
         ring = laps > 1
         frames = total * laps
         stepSec = periodSec / total
-        tickSec = 1.0 / kScanHzDefault
+        useFirmware = channel == kScanChannelFirmware
+        tickSec = 1.0 / (kScanHzFirmware if useFirmware else kScanHzDefault)
         startedAt = time.time()
         sent = 0
         tickIndex = 0
+        sendCostTotal = 0.0
+        sendCostWorst = 0.0
+        sendTicks = 0
+        sendOverRuns = 0
         error = ''
         lagWorst = 0.0
         lagJoint = 0
+        rejectCount = 0
         command = [self.displayDegOf(n, self.anglesRaw[n]) for n in range(1, 7)]
 
         def commandJoint(n, value, seconds):
             deltaDeg = value - command[n - 1]
             revPerSec = abs(deltaDeg) / max(seconds, 1e-4) / 360.0 * kJointStatic[n]['reduction']
-            motorSpeed = max(kMinMotorSpeed, min(kScanMotorSpeedMax, revPerSec))
+            motorSpeed = max(kScanMotorSpeedMin, min(kScanMotorSpeedMax, revPerSec))
             getattr(self.device.robot, 'joint_%d' % n).set_position_with_time(
                 self.revolutionsOf(n, value), motorSpeed)
             command[n - 1] = value
+
+        def commandFirmware(values):
+            joints = [self.firmwareJointOf(n, values[n - 1]) for n in range(1, 7)]
+            return bool(self.device.robot.move_j(*joints))
+
+        if useFirmware:
+            peakStep = 0.0
+            for i in range(total):
+                head = waypoints[i]
+                tail = waypoints[(i + 1) % total] if ring else waypoints[min(i + 1, total - 1)]
+                peakStep = max(peakStep, max(abs(tail[k] - head[k]) for k in range(6)))
+            peakDegPerSec = peakStep / stepSec
+            firmwareSpeed = self.firmwareSpeedOf(peakDegPerSec)
+            try:
+                self.device.robot.set_joint_speed(firmwareSpeed)
+            except Exception as exc:
+                self.log('固件速度设定失败（沿用上次值）：%s' % exc)
 
         try:
             while sent < frames:
@@ -562,11 +615,26 @@ class RobotSession:
                 if self.device is None:
                     error = '设备掉线，扫描中断'
                     break
-                for k in range(6):
-                    value = head[k] + (tail[k] - head[k]) * frac
-                    if abs(value - command[k]) < kScanDeadbandDeg:
-                        continue
-                    commandJoint(k + 1, value, tickSec)
+                sendStarted = time.time()
+                values = [head[k] + (tail[k] - head[k]) * frac for k in range(6)]
+                if useFirmware:
+                    if max(abs(values[k] - command[k]) for k in range(6)) >= kScanDeadbandDeg:
+                        if commandFirmware(values):
+                            command[:] = values
+                        else:
+                            rejectCount += 1
+                else:
+                    for k in range(6):
+                        if abs(values[k] - command[k]) < kScanDeadbandDeg:
+                            continue
+                        commandJoint(k + 1, values[k], tickSec)
+                sendCost = time.time() - sendStarted
+                sendCostTotal += sendCost
+                sendTicks += 1
+                if sendCost > sendCostWorst:
+                    sendCostWorst = sendCost
+                if sendCost > tickSec:
+                    sendOverRuns += 1
                 sent = base + 1
                 with self.lock:
                     self.scanState['index'] = sent
@@ -576,9 +644,14 @@ class RobotSession:
                 time.sleep(delay if delay > 0 else 0.001)
             if not self.scanStop.is_set() and sent and self.device is not None:
                 last = waypoints[0] if ring else waypoints[-1]
-                for k in range(6):
-                    if abs(last[k] - command[k]) >= kScanDeadbandDeg:
-                        commandJoint(k + 1, last[k], tickSec)
+                if useFirmware:
+                    if max(abs(last[k] - command[k]) for k in range(6)) >= kScanDeadbandDeg:
+                        if commandFirmware(last):
+                            command[:] = last
+                else:
+                    for k in range(6):
+                        if abs(last[k] - command[k]) >= kScanDeadbandDeg:
+                            commandJoint(k + 1, last[k], tickSec)
                 try:
                     time.sleep(kScanTailSettleSec)
                     self.refreshAngles()
@@ -593,6 +666,15 @@ class RobotSession:
         except Exception as exc:
             error = '%s: %s' % (type(exc).__name__, exc)
         finally:
+            if useFirmware and self.device is not None:
+                try:
+                    self.device.robot.set_joint_speed(kFirmwareJointSpeedDefault)
+                except Exception:
+                    pass
+                try:
+                    self.holdControlLoop()
+                except Exception as exc:
+                    error = error or '收回控制环失败：%s' % exc
             stopped = self.scanStop.is_set()
             if stopped:
                 try:
@@ -610,6 +692,14 @@ class RobotSession:
             else:
                 self.log('扫描跑完：%d 点 × %d 圈 / %.1f s / 最大跟随误差 %.2f° (J%d)'
                          % (total, laps, periodSec * laps, lagWorst, lagJoint))
+            if useFirmware:
+                self.log('固件通道：速度档 %.0f（峰值 %.1f deg/s），限位拒发 %d/%d 次'
+                         % (firmwareSpeed, peakDegPerSec, rejectCount, sendTicks))
+            if sendTicks:
+                sendAvgMs = sendCostTotal / sendTicks * 1000.0
+                self.log('USB 每帧 %.2f ms（最差 %.2f ms，超时 %d/%d 帧）：耗时算上限约 %.0f Hz'
+                         % (sendAvgMs, sendCostWorst * 1000.0, sendOverRuns, sendTicks,
+                            1000.0 / max(sendAvgMs, 0.1)))
 
     def holdScanPose(self, speedDeg):
         device = self.device
@@ -925,7 +1015,8 @@ class Handler(BaseHTTPRequestHandler):
                 session.startScan(payload.get('points', []),
                                   payload.get('periodSec', 0),
                                   payload.get('speedDegPerSec', 0),
-                                  payload.get('laps', 1))
+                                  payload.get('laps', 1),
+                                  payload.get('channel', kScanChannelFirmware))
                 self.sendJson(dict(ok=True, **session.snapshot()))
                 return
             elif path == '/api/scanstop':

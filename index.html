@@ -585,6 +585,10 @@
     <div class="row" style="margin-top:10px">
       <label class="field"><span>实机速度 deg/s</span><input type="number" step="1" data-scanlive value="8" min="1" max="45"></label>
       <label class="field"><span>圈数</span><input type="number" step="1" data-scanlaps value="1" min="1" max="50"></label>
+      <label class="field"><span>下发通道</span><select data-scanchannel>
+        <option value="firmware" selected>固件 200 Hz 补发</option>
+        <option value="panel">面板逐轴</option>
+      </select></label>
       <button id="btnScanTrial">试跑 ±10°</button>
       <button id="btnScanLive" class="primary">实机跑整圈</button>
       <button id="btnScanStop" disabled>停止</button>
@@ -3076,6 +3080,11 @@ function scanLiveLaps() {
   return Number.isFinite(value) ? Math.round(value) : 1;
 }
 
+function scanChannel() {
+  const el = document.querySelector('[data-scanchannel]');
+  return el && el.value === 'panel' ? 'panel' : 'firmware';
+}
+
 function scanDisplayPoints(samples) {
   const offsets = [0, 1, 2, 3, 4, 5].map(index => {
     const joint = jointInfo(index);
@@ -3130,13 +3139,14 @@ function renderScanLive(info) {
   const lagTol = scanValue('lagtol');
   const lag = info.lagDeg || 0;
   const lagBad = Number.isFinite(lagTol) && lag > lagTol;
-  const staleServer = info.laps === undefined;
+  const staleServer = info.laps === undefined || info.channel === undefined;
   el.innerHTML =
     `<div class="scan-head"><span class="scan-badge ok">${running ? '实机扫描中' : '实机已跑完'}</span>` +
-    `<span>${info.index}/${info.total} 帧${info.laps > 1 ? ' · ' + info.laps + ' 圈' : ''}</span>` +
+    `<span>${info.index}/${info.total} 帧${info.laps > 1 ? ' · ' + info.laps + ' 圈' : ''}` +
+    `${info.channel === 'panel' ? ' · 面板逐轴' : (info.channel === 'firmware' ? ' · 固件补发' : '')}</span>` +
     (staleServer ? `<span class="scan-badge bad">服务端旧版本</span>` : '') + `</div>` +
-    (staleServer ? `<div class="scan-line"><span>状态里没有圈数字段：VM 上那个 server.py 进程还是改之前的代码，` +
-      `圈数、卡顿修复、45 deg/s 全没生效，需要在 VM 里重启一次。</span></div>` : '') +
+    (staleServer ? `<div class="scan-line"><span>状态里没有圈数或通道字段：VM 上那个 server.py 进程还是改之前的代码，` +
+      `圈数、卡顿修复、45 deg/s、固件通道全没生效，需要在 VM 里重启一次。</span></div>` : '') +
     `<div class="scan-line">` +
     `<span><i>已用</i><b class="mono">${(info.elapsed || 0).toFixed(1)}</b> s</span>` +
     `<span><i>速度</i><b class="mono">${info.speed}</b> deg/s</span>` +
@@ -3194,12 +3204,14 @@ async function runScanLive(trial) {
   }
 
   const points = scanOrderFromCurrent(scanDisplayPoints(scan.samples), scan.closed);
+  const channel = scanChannel();
   renderScanLive({ running: true, index: 0, total: points.length * laps, laps, elapsed: 0,
-                   speed: speedDegPerSec, period: gate.periodSec, error: '' });
+                   speed: speedDegPerSec, period: gate.periodSec, error: '', channel });
   try {
-    await post('/api/scanrun', { points, periodSec: gate.periodSec, speedDegPerSec, laps });
+    await post('/api/scanrun', { points, periodSec: gate.periodSec, speedDegPerSec, laps, channel });
     toast('已下发 ' + points.length + ' 点 × ' + laps + ' 圈 · 每圈 ' + gate.periodSec + ' s · ' +
-          speedDegPerSec + ' deg/s', 'ok', 4200);
+          speedDegPerSec + ' deg/s · ' +
+          (channel === 'firmware' ? '固件补发' : '面板逐轴'), 'ok', 4200);
     poll();
   } catch (err) {
     renderScanLive(null);
