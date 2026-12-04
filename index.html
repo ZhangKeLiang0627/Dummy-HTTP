@@ -534,7 +534,7 @@
 </section>
 
 <section>
-  <h2>定点姿态扫描 <span class="count">TCP 锁死 · 仅预演，不下发</span></h2>
+  <h2>定点姿态扫描 <span class="count">TCP 锁死 · 可预演 / 可下发</span></h2>
   <div class="panel-box">
     <p class="hint">
       工具尖钉死在 <b>圆心 XYZ</b>，只让姿态摆动：整条臂绕这个点转，尖不动。
@@ -542,8 +542,12 @@
       填小于 360°（比如 120）就从基准姿态左右来回摆。自转是工具绕自身轴的额外自转，0 表示不自转。
     </p>
     <p class="hint">
-      这里只做<b>几何预演</b>：逐点逆解、查关节限位、查相邻点跳变、FK 回代算尖端漂移，
-      <b>不下发任何运动指令，机械臂不会动</b>。参数过不了体检就别拿去跑，换小一点的锥角或挪个点。
+      <b>生成轨迹</b> 只做几何预演：逐点逆解、查限位、查相邻点跳变、FK 回代算尖端漂移，机械臂不会动。
+      <b>试跑 / 实机跑整圈</b> 才会真的下发，而且只在体检判「可以跑」时才发；下发前会复核每一点限位、
+      相邻点跳变和起手点偏差，任何一条不过就直接拒绝。<b>圈数</b> 填 N 就原地绕 N 圈，
+      只对 360° 闭环有效（扫掠小于 360° 时按 1 圈跑）。速度上限是面板自己夹的：扫描走
+      7 rev/s 的电机上限，减速比 50 → 50 deg/s 的天花板，这里夹到 45。
+      再快电机扭矩掉得很快，容易丢步，先在中低速确认尖端稳得住再往上加。
     </p>
     <p class="hint">
       3D 里那个红点是<b>固件 DH 解出的 TCP</b>，橙色锥面从它发散。URDF 外观模型的末端和这个点
@@ -569,13 +573,24 @@
       <label class="field"><span>点数</span><input type="number" step="10" data-scansteps value="180"></label>
       <label class="field"><span>周期 s</span><input type="number" step="1" data-scanperiod value="8"></label>
     </div>
+    <div class="row">
+      <label class="field"><span>跟随容差 °</span><input type="number" step="0.1" data-scanlagtol value="0.5"></label>
+    </div>
     <div class="row" style="margin-top:14px">
       <button id="btnScanFill">取当前位姿</button>
       <button id="btnScanRun" class="primary">生成轨迹</button>
       <button id="btnScanPlay" disabled>预览</button>
       <button id="btnScanClear" disabled>清除</button>
     </div>
+    <div class="row" style="margin-top:10px">
+      <label class="field"><span>实机速度 deg/s</span><input type="number" step="1" data-scanlive value="8" min="1" max="45"></label>
+      <label class="field"><span>圈数</span><input type="number" step="1" data-scanlaps value="1" min="1" max="50"></label>
+      <button id="btnScanTrial">试跑 ±10°</button>
+      <button id="btnScanLive" class="primary">实机跑整圈</button>
+      <button id="btnScanStop" disabled>停止</button>
+    </div>
     <div class="scan-report" id="scanReport"></div>
+    <div class="scan-report" id="scanLive"></div>
   </div>
 </section>
 
@@ -1306,6 +1321,7 @@ function render(data) {
   renderKpis(data);
   renderPose(connected ? data.joints : null);
   updateMirror(connected ? data.joints : null, !connected);
+  renderScanLive(data.scan);
 
   for (const j of data.joints) {
     const ref = state.cards[j.n];
@@ -1450,9 +1466,12 @@ document.getElementById('btnPoseFill').addEventListener('click', fillPoseInputs)
 document.getElementById('btnPoseMove').addEventListener('click', movePose);
 document.getElementById('ghostClear').addEventListener('click', hideGhost);
 document.getElementById('btnScanFill').addEventListener('click', fillScanInputs);
-document.getElementById('btnScanRun').addEventListener('click', buildScanTrace);
+document.getElementById('btnScanRun').addEventListener('click', () => buildScanTrace());
 document.getElementById('btnScanPlay').addEventListener('click', toggleScanPlay);
 document.getElementById('btnScanClear').addEventListener('click', clearScan);
+document.getElementById('btnScanTrial').addEventListener('click', () => runScanLive(true));
+document.getElementById('btnScanLive').addEventListener('click', () => runScanLive(false));
+document.getElementById('btnScanStop').addEventListener('click', stopScanLive);
 for (const key of kPoseKeys) {
   document.querySelector('[data-goto' + key + ']').addEventListener('input', previewGhostFromInputs);
 }
@@ -1501,6 +1520,8 @@ const kKinLinkWrist = [0.0, 0.0, 0.0755];
 const kKinDhHome = [0, -90, 90, 0, 0, 0];
 const kKinDhAlpha = [-90, 0, 90, -90, 90, 0];
 const kKinJointOffset = [0, -73, 180, 0, 0, 0];
+const kKinSign = [-1, 1, 1, 1, -1, 1];
+const kFirmwareSign = [1, 1, 1, 1, 1, 1];
 
 function kinRot(qDeg, alphaDeg) {
   const q = qDeg * Math.PI / 180;
@@ -1517,11 +1538,12 @@ function kinApply(m, v) {
           m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 }
 
-function solveKinFk(rawDeg) {
+function dhChain(rawDeg, signArray) {
   let frame = [1, 0, 0, 0, 1, 0, 0, 0, 1];
   const frames = [];
   for (let i = 0; i < 6; i++) {
-    frame = fkMultiply(frame, kinRot(rawDeg[i] + kKinJointOffset[i] + kKinDhHome[i], kKinDhAlpha[i]));
+    frame = fkMultiply(frame, kinRot(
+      signArray[i] * (rawDeg[i] + kKinJointOffset[i]) + kKinDhHome[i], kKinDhAlpha[i]));
     frames.push(frame);
   }
   const legs = [[frames[0], kKinLinkBase], [frames[1], kKinLinkArm],
@@ -1532,6 +1554,10 @@ function solveKinFk(rawDeg) {
     p[0] += w[0]; p[1] += w[1]; p[2] += w[2];
   }
   return { p, R: frames[5] };
+}
+
+function solveKinFk(rawDeg) {
+  return dhChain(rawDeg, kKinSign);
 }
 
 const kGimbalSinLimit = 1 - 0.0001;
@@ -1696,7 +1722,7 @@ function solveKinIk(poseDeg) {
         solves[4 * arm + 2 * elbow + wrist] = [
           kinWrapPi(qs[arm]), kinWrapPi(qa[elbow][0]), kinWrapPi(qa[elbow][1]),
           kinWrapPi(qw[wrist][0]), kinWrapPi(qw[wrist][1]), kinWrapPi(qw[wrist][2]),
-        ].map(rad => rad * 180 / Math.PI);
+        ].map((rad, i) => kinWrapPi(kKinSign[i] * rad) * 180 / Math.PI);
       }
     }
   }
@@ -1791,6 +1817,13 @@ function fillPoseInputs() {
   toast('已填入当前位姿', 'ok');
 }
 
+function firmwarePoseOf(jointDeg) {
+  const raw = jointDeg.map((deg, i) => deg - kKinJointOffset[i]);
+  const { p, R } = dhChain(raw, kFirmwareSign);
+  const [roll, pitch, yaw] = kinRpy(R);
+  return [p[0] * 1000, p[1] * 1000, p[2] * 1000, roll, pitch, yaw];
+}
+
 async function movePose() {
   const vals = kPoseKeys.map(key => parseFloat(document.querySelector('[data-goto' + key + ']').value));
   const empty = kPoseKeys.filter((_, i) => !isFinite(vals[i]));
@@ -1798,17 +1831,25 @@ async function movePose() {
   if (!confirm('六轴联动到：\n\nX ' + vals[0].toFixed(1) + '  Y ' + vals[1].toFixed(1) +
                '  Z ' + vals[2].toFixed(1) + ' mm\nA ' + vals[3].toFixed(1) + '  B ' +
                vals[4].toFixed(1) + '  C ' + vals[5].toFixed(1) + ' deg\n\n' +
+               '面板先按正确运动学解算关节角，再把等价位姿换算成固件坐标下发，\n' +
                '固件自己逆解并按关节限位筛解，六轴插补过去，中途停不下来。\n' +
                '这一步会让整臂进入使能状态（固件 IsEnabled），失能状态下不能联动。')) return;
   let ghostShown = false;
+  let devicePose = vals.slice();
   if (!mirror.offline && mirror.target.every(Number.isFinite)) {
     const currentJoints = mirror.target.map((deg, i) => deg + kKinJointOffset[i]);
     const solved = pickKinIk(vals, currentJoints);
-    if (solved) ghostShown = showGhost(solved.map((deg, i) => deg - kKinJointOffset[i]), kGhostModeFollow);
+    if (!solved) {
+      toast('这个位姿在面板运动学里解不出来（超限或不可达），没有下发', 'err');
+      return;
+    }
+    ghostShown = showGhost(solved.map((deg, i) => deg - kKinJointOffset[i]), kGhostModeFollow);
+    devicePose = firmwarePoseOf(solved);
   }
   try {
     const res = await post('/api/movepose', {
-      x: vals[0], y: vals[1], z: vals[2], a: vals[3], b: vals[4], c: vals[5],
+      x: devicePose[0], y: devicePose[1], z: devicePose[2],
+      a: devicePose[3], b: devicePose[4], c: devicePose[5],
     });
     toast(res.message || '已下发', 'ok');
     poll();
@@ -1895,11 +1936,14 @@ const ghost = {
 
 const kScanColor = 0xef9f27;
 const kScanOpacity = 0.15;
-const kScanToolLength = 0.12;
 const kScanMaxThetaDeg = 75;
 const kScanMinSteps = 12;
 const kScanMaxSteps = 720;
 const kScanDefaultPeriodSec = 8;
+const kScanLivePeakDeg = 45;
+const kScanSpeedMaxDeg = 45;
+const kScanMaxLaps = 50;
+const kScanServerMaxStepDeg = 8;
 
 const scan = {
   tree: null,
@@ -1914,6 +1958,9 @@ const scan = {
   playing: false,
   startedAt: 0,
   report: null,
+  gate: null,
+  closed: false,
+  live: null,
 };
 
 const kTeachSpeedDeg = 120;
@@ -2431,7 +2478,7 @@ const kUrdfBase = '/urdf/';
 const kUrdfRobot = 'URDFDummy4.urdf';
 const kUrdfJointNames = ['Joint1', 'Joint2', 'Joint3', 'Join4', 'Joint5', 'Joint6'];
 const kUrdfSign = [-1, 1, 1, 1, 1, 1];
-const kUrdfOffset = [0, -72, 90, 0, 0, 0];
+const kUrdfOffset = [0, -72, 90, -180, 0, 0];
 
 function urdfVec(text, fallback) {
   if (!text) return fallback.slice();
@@ -2759,28 +2806,30 @@ function fillScanInputs() {
   toast('已填入当前位姿', 'ok');
 }
 
-function buildScanTrace() {
-  const origin = ['x', 'y', 'z'].map(scanValue);
-  const base = ['a', 'b', 'c'].map(scanValue);
-  const thetaX = scanValue('tx');
-  const thetaY = scanValue('ty');
-  const spin = scanValue('spin');
-  const sweep = scanValue('sweep');
-  const stepsRaw = scanValue('steps');
-  const period = scanValue('period');
+function buildScanTrace(override) {
+  const option = override || {};
+  const pick = (key, input) => (option[key] === undefined ? scanValue(input) : option[key]);
+  const origin = ['x', 'y', 'z'].map(key => scanValue(key));
+  const base = ['a', 'b', 'c'].map(key => scanValue(key));
+  const thetaX = pick('thetaX', 'tx');
+  const thetaY = pick('thetaY', 'ty');
+  const spin = pick('spin', 'spin');
+  const sweep = pick('sweep', 'sweep');
+  const stepsRaw = pick('steps', 'steps');
+  const period = pick('period', 'period');
 
   if (!origin.every(Number.isFinite) || !base.every(Number.isFinite)) {
     toast('圆心 XYZ 和基准 ABC 都要填齐，或者点「取当前位姿」', 'err');
-    return;
+    return null;
   }
   if (![thetaX, thetaY, spin, sweep, stepsRaw, period].every(Number.isFinite)) {
     toast('锥角、自转、扫掠、点数、周期都要填数字', 'err');
-    return;
+    return null;
   }
-  if (!scan.tree) { toast('URDF 模型还没加载完，等两秒再试', 'err'); return; }
+  if (!scan.tree) { toast('URDF 模型还没加载完，等两秒再试', 'err'); return null; }
   if (Math.abs(thetaX) > kScanMaxThetaDeg || Math.abs(thetaY) > kScanMaxThetaDeg) {
     toast('锥角超过 ' + kScanMaxThetaDeg + '°，这个点上一定解不出来，先降到 30° 以内', 'err');
-    return;
+    return null;
   }
 
   const steps = Math.round(Math.min(kScanMaxSteps, Math.max(kScanMinSteps, stepsRaw)));
@@ -2831,9 +2880,7 @@ function buildScanTrace() {
 
     samples.push({
       joints: joints.slice(),
-      tip: [origin[0] / 1000 + rot[2] * kScanToolLength,
-            origin[1] / 1000 + rot[5] * kScanToolLength,
-            origin[2] / 1000 + rot[8] * kScanToolLength],
+      tip: [origin[0] / 1000, origin[1] / 1000, origin[2] / 1000],
     });
     prevGood = joints;
   }
@@ -2845,17 +2892,20 @@ function buildScanTrace() {
   scan.origin = origin.slice();
   scan.samples = samples;
   scan.periodMs = periodSec * 1000;
+  scan.closed = closed;
 
   scanDrawCone(samples, closed);
-  scanDrawReport({ steps, validCount, failCount, worstDrift, worstJump, worstJumpJoint,
-                   worstJumpIndex, peakSpeed, lo, hi, periodSec, thetaX, thetaY, sweepDeg });
+  const level = scanDrawReport({ steps, validCount, failCount, worstDrift, worstJump, worstJumpJoint,
+                                 worstJumpIndex, peakSpeed, lo, hi, periodSec, thetaX, thetaY, sweepDeg });
+  scan.gate = { level, steps, validCount, failCount, worstJump, worstDrift, peakSpeed,
+                periodSec, closed, thetaX, thetaY, sweepDeg };
 
   if (!validCount) {
     scan.playing = false;
     scan.tree.root.visible = false;
     scanSyncButtons();
     toast('一个点都解不出来：锥角缩小、换个圆心，或者先把基准姿态摆到可达位置', 'err');
-    return;
+    return null;
   }
 
   scan.tree.root.visible = true;
@@ -2864,6 +2914,7 @@ function buildScanTrace() {
   scan.playing = true;
   scan.startedAt = performance.now();
   scanSyncButtons();
+  return scan.gate;
 }
 
 function scanClearGeometry() {
@@ -2945,13 +2996,13 @@ function scanDrawReport(info) {
   const el = document.getElementById('scanReport');
   if (!el) return;
   const failRate = info.failCount / info.steps;
-  const level = info.failCount === 0 && info.worstJump <= 15 && info.worstDrift <= 1 ? 'ok'
+  const level = info.failCount === 0 && info.worstJump <= kScanServerMaxStepDeg && info.worstDrift <= 1 ? 'ok'
               : failRate <= 0.08 && info.worstJump <= 35 ? 'warn' : 'bad';
   const badge = { ok: '可以跑', warn: '勉强能跑', bad: '别跑' }[level];
   const summary = info.failCount === 0
     ? `${info.steps} 点全部可解`
     : `${info.steps} 点里 ${info.failCount} 点无解（${(failRate * 100).toFixed(1)}%）`;
-  const jumpBad = info.worstJump > 15 ? ' bad' : '';
+  const jumpBad = info.worstJump > kScanServerMaxStepDeg ? ' bad' : '';
   const driftBad = info.worstDrift > 1 ? ' bad' : '';
   const speedBad = info.peakSpeed > 120 ? ' bad' : '';
   const axes = info.lo.map((v, k) =>
@@ -2967,6 +3018,7 @@ function scanDrawReport(info) {
     `<span><i>周期</i><b class="mono">${info.periodSec}</b> s</span>` +
     `</div>` +
     `<div class="scan-axes">锥角 θx ${info.thetaX}° / θy ${info.thetaY}° · 扫掠 ${info.sweepDeg}° · 关节范围 ${axes}</div>`;
+  return level;
 }
 
 function tickScan(now) {
@@ -3012,6 +3064,157 @@ function scanSyncButtons() {
     play.textContent = scan.playing ? '暂停' : '预览';
   }
   if (clear) clear.disabled = !usable;
+}
+
+function scanLiveSpeed() {
+  const value = scanValue('live');
+  return Number.isFinite(value) ? value : 8;
+}
+
+function scanLiveLaps() {
+  const value = scanValue('laps');
+  return Number.isFinite(value) ? Math.round(value) : 1;
+}
+
+function scanDisplayPoints(samples) {
+  const offsets = [0, 1, 2, 3, 4, 5].map(index => {
+    const joint = jointInfo(index);
+    return joint && Number.isFinite(joint.displayOffset) ? joint.displayOffset : 0;
+  });
+  return samples.map(sample => sample.joints.map((deg, k) => deg - kKinJointOffset[k] + offsets[k]));
+}
+
+function scanPoseGap(a, b) {
+  let worst = 0;
+  for (let k = 0; k < 6; k++) worst = Math.max(worst, Math.abs(a[k] - b[k]));
+  return worst;
+}
+
+function scanOrderFromCurrent(points, closed) {
+  const current = [0, 1, 2, 3, 4, 5].map(k => mirror.target[k] + kKinJointOffset[k]);
+  if (closed) {
+    let best = 0;
+    let bestGap = Infinity;
+    points.forEach((point, index) => {
+      const gap = scanPoseGap(point, current);
+      if (gap < bestGap) { bestGap = gap; best = index; }
+    });
+    return points.slice(best).concat(points.slice(0, best));
+  }
+  const head = scanPoseGap(points[0], current);
+  const tail = scanPoseGap(points[points.length - 1], current);
+  return tail < head ? points.slice().reverse() : points;
+}
+
+function renderScanLive(info) {
+  const el = document.getElementById('scanLive');
+  const running = Boolean(info && info.running);
+  for (const [id, disabled] of [['btnScanStop', !running], ['btnScanLive', running],
+                                ['btnScanTrial', running]]) {
+    const button = document.getElementById(id);
+    if (button) button.disabled = disabled;
+  }
+  if (!el) return;
+  if (!info || (!running && !info.total)) {
+    el.className = 'scan-report';
+    el.textContent = '';
+    return;
+  }
+  el.className = 'scan-report on';
+  if (info.error) {
+    el.innerHTML =
+      `<div class="scan-head"><span class="scan-badge bad">中断</span><span>${info.error}</span></div>` +
+      `<div class="scan-line"><span><i>进度</i><b class="mono">${info.index}/${info.total}</b> 帧</span></div>`;
+    return;
+  }
+  const lagTol = scanValue('lagtol');
+  const lag = info.lagDeg || 0;
+  const lagBad = Number.isFinite(lagTol) && lag > lagTol;
+  const staleServer = info.laps === undefined;
+  el.innerHTML =
+    `<div class="scan-head"><span class="scan-badge ok">${running ? '实机扫描中' : '实机已跑完'}</span>` +
+    `<span>${info.index}/${info.total} 帧${info.laps > 1 ? ' · ' + info.laps + ' 圈' : ''}</span>` +
+    (staleServer ? `<span class="scan-badge bad">服务端旧版本</span>` : '') + `</div>` +
+    (staleServer ? `<div class="scan-line"><span>状态里没有圈数字段：VM 上那个 server.py 进程还是改之前的代码，` +
+      `圈数、卡顿修复、45 deg/s 全没生效，需要在 VM 里重启一次。</span></div>` : '') +
+    `<div class="scan-line">` +
+    `<span><i>已用</i><b class="mono">${(info.elapsed || 0).toFixed(1)}</b> s</span>` +
+    `<span><i>速度</i><b class="mono">${info.speed}</b> deg/s</span>` +
+    `<span><i>周期</i><b class="mono">${(info.period || 0).toFixed(1)}</b> s</span>` +
+    `<span><i>跟随</i><b class="mono${lagBad ? ' bad' : ''}">${running ? '—' : lag.toFixed(2)}</b>° J${info.lagJoint || 0}</span>` +
+    `</div>` +
+    (running ? `<div class="scan-line"><span>跟随误差只在跑完后测一次：中途读角度会打断插补，臂会卡顿。</span></div>`
+      : `<div class="scan-line"><span>` +
+      (lagBad
+        ? `末尾跟随误差 ${lag.toFixed(2)}° (J${info.lagJoint})，超过容差 ${lagTol}°：电机没跟上，尖端会飘。放慢速度或拉长周期。`
+        : `末尾跟随误差 ${lag.toFixed(2)}° (J${info.lagJoint})，电机跟得上轨迹。`) +
+      `</span></div>`);
+}
+
+async function runScanLive(trial) {
+  const data = state.data;
+  if (!data || data.status !== 'connected') { toast('机械臂没连上，先连设备', 'err'); return; }
+  if (data.scan && data.scan.running) { toast('扫描已经在跑了，先点停止', 'err'); return; }
+
+  const option = trial ? { sweep: 20, steps: 40, period: 6 } : {};
+  let gate = buildScanTrace(option);
+  if (!gate) return;
+  if (gate.failCount === 0 && gate.worstJump > kScanServerMaxStepDeg && gate.steps < kScanMaxSteps) {
+    const denser = Math.min(kScanMaxSteps, Math.max(gate.steps,
+      Math.ceil(gate.steps * gate.worstJump / (kScanServerMaxStepDeg * 0.75))));
+    const repaired = buildScanTrace(Object.assign({}, option, { steps: denser }));
+    if (repaired) {
+      gate = repaired;
+      toast('锥角大时相邻点步长会超过服务端 ' + kScanServerMaxStepDeg + '° 上限，' +
+            '点数自动加密到 ' + gate.steps, 'warn', 4200);
+    }
+  }
+  if (gate.level !== 'ok') {
+    const jumpHint = gate.worstJump > kScanServerMaxStepDeg
+      ? '；点数已经到 ' + gate.steps + '，再加密也压不下来，锥角调小一点' : '';
+    toast('体检没通过（无解 ' + gate.failCount + ' 点 · 跳变 ' + gate.worstJump.toFixed(1) +
+          '° · 漂移 ' + gate.worstDrift.toFixed(2) + ' mm），不下发' + jumpHint, 'err', 5600);
+    return;
+  }
+  const speedDegPerSec = Math.min(kScanSpeedMaxDeg, Math.max(1, scanLiveSpeed()));
+  const targetPeak = Math.max(3, Math.min(kScanLivePeakDeg, speedDegPerSec));
+  if (gate.peakSpeed > targetPeak) {
+    const period = Math.min(600, Math.ceil(gate.periodSec * gate.peakSpeed / targetPeak));
+    const slower = buildScanTrace(Object.assign({}, option, { period, steps: gate.steps }));
+    if (!slower || slower.level !== 'ok') { toast('放慢周期后体检不过了，先别跑', 'err'); return; }
+    toast('峰值 ' + gate.peakSpeed.toFixed(0) + ' deg/s 追不上 ' + speedDegPerSec +
+          ' deg/s，周期自动放慢到 ' + slower.periodSec + ' s', 'warn', 4200);
+    gate = slower;
+  }
+
+  let laps = trial ? 1 : Math.min(kScanMaxLaps, Math.max(1, scanLiveLaps()));
+  if (laps > 1 && !gate.closed) {
+    toast('只有扫掠 360°（闭环）才能跑多圈，现在是 ' + gate.sweepDeg + '°，按 1 圈跑', 'warn', 5200);
+    laps = 1;
+  }
+
+  const points = scanOrderFromCurrent(scanDisplayPoints(scan.samples), scan.closed);
+  renderScanLive({ running: true, index: 0, total: points.length * laps, laps, elapsed: 0,
+                   speed: speedDegPerSec, period: gate.periodSec, error: '' });
+  try {
+    await post('/api/scanrun', { points, periodSec: gate.periodSec, speedDegPerSec, laps });
+    toast('已下发 ' + points.length + ' 点 × ' + laps + ' 圈 · 每圈 ' + gate.periodSec + ' s · ' +
+          speedDegPerSec + ' deg/s', 'ok', 4200);
+    poll();
+  } catch (err) {
+    renderScanLive(null);
+    toast(err.message, 'err', 5600);
+  }
+}
+
+async function stopScanLive() {
+  try {
+    const data = await post('/api/scanstop', {});
+    toast(data.message || '已停止', 'ok');
+    poll();
+  } catch (err) {
+    toast(err.message, 'err');
+  }
 }
 
 function ghostPoseFromInputs() {
