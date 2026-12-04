@@ -426,6 +426,29 @@
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     color: var(--dim2); font-size: 14px;
   }
+  .scan-report {
+    display: none; margin-top: 14px; padding: 11px 13px; border-radius: 10px;
+    background: rgba(10,13,19,.55); border: 1px solid var(--line);
+    font-size: 12px; line-height: 1.75; color: var(--dim);
+  }
+  .scan-report.on { display: block; }
+  .scan-head { display: flex; align-items: center; gap: 9px; margin-bottom: 7px; }
+  .scan-badge {
+    flex: none; padding: 2px 9px; border-radius: 6px;
+    font-size: 11px; letter-spacing: .4px; border: 1px solid transparent;
+  }
+  .scan-badge.ok { background: rgba(34,197,94,.14); color: #6ee7a0; border-color: rgba(34,197,94,.34); }
+  .scan-badge.warn { background: rgba(245,158,11,.14); color: #fbbf24; border-color: rgba(245,158,11,.34); }
+  .scan-badge.bad { background: rgba(239,68,68,.14); color: #f87171; border-color: rgba(239,68,68,.34); }
+  .scan-head span:last-child { color: var(--dim2); }
+  .scan-line { display: flex; flex-wrap: wrap; gap: 3px 16px; }
+  .scan-line i { font-style: normal; color: var(--dim2); margin-right: 5px; }
+  .scan-line b { color: var(--text); font-weight: 600; }
+  .scan-line b.bad { color: #f87171; }
+  .scan-axes {
+    margin-top: 7px; padding-top: 7px; border-top: 1px dashed var(--line);
+    color: var(--dim2); font-size: 11px; line-height: 1.9;
+  }
 
   #log {
     margin: 0; padding: 15px 18px; max-height: 250px; overflow-y: auto;
@@ -507,6 +530,52 @@
       <button id="btnPoseMove" class="primary">移动到此位姿</button>
       <span class="hint" style="margin:0">六轴关节插补联动，中途不停；J3/J4 干涉规则由固件限位把守，这里不做额外拦截</span>
     </div>
+  </div>
+</section>
+
+<section>
+  <h2>定点姿态扫描 <span class="count">TCP 锁死 · 仅预演，不下发</span></h2>
+  <div class="panel-box">
+    <p class="hint">
+      工具尖钉死在 <b>圆心 XYZ</b>，只让姿态摆动：整条臂绕这个点转，尖不动。
+      <b>锥角 θx = θy</b> 摆出正圆，两者不等就是椭圆。<b>扫掠</b> 填 360° 走整圈，
+      填小于 360°（比如 120）就从基准姿态左右来回摆。自转是工具绕自身轴的额外自转，0 表示不自转。
+    </p>
+    <p class="hint">
+      这里只做<b>几何预演</b>：逐点逆解、查关节限位、查相邻点跳变、FK 回代算尖端漂移，
+      <b>不下发任何运动指令，机械臂不会动</b>。参数过不了体检就别拿去跑，换小一点的锥角或挪个点。
+    </p>
+    <p class="hint">
+      3D 里那个红点是<b>固件 DH 解出的 TCP</b>，橙色锥面从它发散。URDF 外观模型的末端和这个点
+      固定差一段距离（腕长口径不同），所以画了一条引导线连过去——<b>看数字以红点为准，别拿模型末端当 TCP</b>。
+    </p>
+    <div class="row">
+      <label class="field"><span>圆心 X</span><input type="number" step="1" data-scanx placeholder="mm"></label>
+      <label class="field"><span>Y</span><input type="number" step="1" data-scany placeholder="mm"></label>
+      <label class="field"><span>Z</span><input type="number" step="1" data-scanz placeholder="mm"></label>
+    </div>
+    <div class="row">
+      <label class="field"><span>基准 A</span><input type="number" step="1" data-scana placeholder="deg"></label>
+      <label class="field"><span>B</span><input type="number" step="1" data-scanb placeholder="deg"></label>
+      <label class="field"><span>C</span><input type="number" step="1" data-scanc placeholder="deg"></label>
+    </div>
+    <div class="row">
+      <label class="field"><span>锥角 θx</span><input type="number" step="1" data-scantx value="12"></label>
+      <label class="field"><span>θy</span><input type="number" step="1" data-scanty value="12"></label>
+      <label class="field"><span>自转</span><input type="number" step="10" data-scanspin value="0"></label>
+    </div>
+    <div class="row">
+      <label class="field"><span>扫掠 °</span><input type="number" step="10" data-scansweep value="360"></label>
+      <label class="field"><span>点数</span><input type="number" step="10" data-scansteps value="180"></label>
+      <label class="field"><span>周期 s</span><input type="number" step="1" data-scanperiod value="8"></label>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button id="btnScanFill">取当前位姿</button>
+      <button id="btnScanRun" class="primary">生成轨迹</button>
+      <button id="btnScanPlay" disabled>预览</button>
+      <button id="btnScanClear" disabled>清除</button>
+    </div>
+    <div class="scan-report" id="scanReport"></div>
   </div>
 </section>
 
@@ -1380,6 +1449,10 @@ document.getElementById('btnResetCoords').addEventListener('click', async () => 
 document.getElementById('btnPoseFill').addEventListener('click', fillPoseInputs);
 document.getElementById('btnPoseMove').addEventListener('click', movePose);
 document.getElementById('ghostClear').addEventListener('click', hideGhost);
+document.getElementById('btnScanFill').addEventListener('click', fillScanInputs);
+document.getElementById('btnScanRun').addEventListener('click', buildScanTrace);
+document.getElementById('btnScanPlay').addEventListener('click', toggleScanPlay);
+document.getElementById('btnScanClear').addEventListener('click', clearScan);
 for (const key of kPoseKeys) {
   document.querySelector('[data-goto' + key + ']').addEventListener('input', previewGhostFromInputs);
 }
@@ -1503,6 +1576,24 @@ function kinWrapPi(rad) {
   if (rad > Math.PI) return rad - 2 * Math.PI;
   if (rad < -Math.PI) return rad + 2 * Math.PI;
   return rad;
+}
+
+function kinMatMul(a, b) {
+  const out = new Array(9);
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 3; col++) {
+      out[row * 3 + col] = a[row * 3] * b[col] + a[row * 3 + 1] * b[3 + col]
+                         + a[row * 3 + 2] * b[6 + col];
+    }
+  }
+  return out;
+}
+
+function kinConicRotation(baseRot, thetaXDeg, thetaYDeg, spinDeg, azimuthRad) {
+  const swingX = kinEulerToMat(thetaXDeg * Math.cos(azimuthRad), 0, 0);
+  const swingY = kinEulerToMat(0, thetaYDeg * Math.sin(azimuthRad), 0);
+  const spin = kinEulerToMat(0, 0, spinDeg);
+  return kinMatMul(kinMatMul(kinMatMul(baseRot, swingX), swingY), spin);
 }
 
 function solveKinIk(poseDeg) {
@@ -1800,6 +1891,29 @@ const ghost = {
   tcpTarget: null,
   tcpLive: null,
   gapLine: null,
+};
+
+const kScanColor = 0xef9f27;
+const kScanOpacity = 0.15;
+const kScanToolLength = 0.12;
+const kScanMaxThetaDeg = 75;
+const kScanMinSteps = 12;
+const kScanMaxSteps = 720;
+const kScanDefaultPeriodSec = 8;
+
+const scan = {
+  tree: null,
+  material: null,
+  cone: null,
+  rim: null,
+  apex: null,
+  leader: null,
+  samples: [],
+  origin: [0, 0, 0],
+  periodMs: kScanDefaultPeriodSec * 1000,
+  playing: false,
+  startedAt: 0,
+  report: null,
 };
 
 const kTeachSpeedDeg = 120;
@@ -2483,6 +2597,16 @@ async function loadUrdfModel() {
   ghost.tree = ghostTree;
   buildGhostTcp();
 
+  scan.material = new THREE.MeshStandardMaterial({
+    color: kScanColor, metalness: 0.08, roughness: 0.9,
+    transparent: true, opacity: kScanOpacity, depthWrite: false, side: THREE.DoubleSide,
+    emissive: kScanColor, emissiveIntensity: 0.26,
+  });
+  const scanTree = buildUrdfTree(robot, geometries, () => scan.material);
+  scanTree.root.visible = false;
+  mirror.scene.add(scanTree.root);
+  scan.tree = scanTree;
+
   for (const proxy of mirror.proxy) proxy.visible = false;
   applyUrdfJoints(mirror.current);
   bindTeachRingsToUrdf();
@@ -2619,6 +2743,275 @@ function syncGhostClearButton() {
   const usable = Boolean(ghost.tree && ghost.tree.root.visible);
   if (button.disabled === !usable) return;
   button.disabled = !usable;
+}
+
+function scanValue(key) {
+  const el = document.querySelector('[data-scan' + key + ']');
+  return el ? parseFloat(el.value) : NaN;
+}
+
+function fillScanInputs() {
+  if (!state.pose) { toast('还没读到关节角度，等一轮刷新', 'err'); return; }
+  kPoseKeys.forEach((key, i) => {
+    const el = document.querySelector('[data-scan' + key + ']');
+    if (el) el.value = fmt(state.pose[i], 2);
+  });
+  toast('已填入当前位姿', 'ok');
+}
+
+function buildScanTrace() {
+  const origin = ['x', 'y', 'z'].map(scanValue);
+  const base = ['a', 'b', 'c'].map(scanValue);
+  const thetaX = scanValue('tx');
+  const thetaY = scanValue('ty');
+  const spin = scanValue('spin');
+  const sweep = scanValue('sweep');
+  const stepsRaw = scanValue('steps');
+  const period = scanValue('period');
+
+  if (!origin.every(Number.isFinite) || !base.every(Number.isFinite)) {
+    toast('圆心 XYZ 和基准 ABC 都要填齐，或者点「取当前位姿」', 'err');
+    return;
+  }
+  if (![thetaX, thetaY, spin, sweep, stepsRaw, period].every(Number.isFinite)) {
+    toast('锥角、自转、扫掠、点数、周期都要填数字', 'err');
+    return;
+  }
+  if (!scan.tree) { toast('URDF 模型还没加载完，等两秒再试', 'err'); return; }
+  if (Math.abs(thetaX) > kScanMaxThetaDeg || Math.abs(thetaY) > kScanMaxThetaDeg) {
+    toast('锥角超过 ' + kScanMaxThetaDeg + '°，这个点上一定解不出来，先降到 30° 以内', 'err');
+    return;
+  }
+
+  const steps = Math.round(Math.min(kScanMaxSteps, Math.max(kScanMinSteps, stepsRaw)));
+  const sweepDeg = Math.min(360, Math.max(1, Math.abs(sweep)));
+  const periodSec = Math.min(180, Math.max(1, Math.abs(period)));
+  const closed = sweepDeg >= 359.999;
+  const baseRot = kinEulerToMat(base[0], base[1], base[2]);
+
+  const samples = [];
+  const lo = [Infinity, Infinity, Infinity, Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity, -Infinity, -Infinity, -Infinity];
+  let lastGood = mirror.target.map((deg, i) => deg + kKinJointOffset[i]);
+  let prevGood = null;
+  let failCount = 0;
+  let worstDrift = 0;
+  let worstJump = 0;
+  let worstJumpJoint = 0;
+  let worstJumpIndex = 0;
+
+  for (let i = 0; i < steps; i++) {
+    const t = closed ? i / steps : i / (steps - 1);
+    const azimuth = (sweepDeg * (t - 0.5)) * Math.PI / 180;
+    const rot = kinConicRotation(baseRot, thetaX, thetaY, spin * (t - 0.5), azimuth);
+    const rpy = kinRpy(rot);
+    const pose = [origin[0], origin[1], origin[2], rpy[0], rpy[1], rpy[2]];
+    const joints = pickKinIk(pose, lastGood);
+
+    if (!joints) { failCount++; samples.push(null); continue; }
+    lastGood = joints.slice();
+
+    const firmware = joints.map((deg, k) => deg - kKinJointOffset[k]);
+    const back = solveKinFk(firmware);
+    const drift = Math.hypot(back.p[0] * 1000 - origin[0], back.p[1] * 1000 - origin[1],
+                             back.p[2] * 1000 - origin[2]);
+    if (drift > worstDrift) worstDrift = drift;
+
+    for (let k = 0; k < 6; k++) {
+      lo[k] = Math.min(lo[k], joints[k]);
+      hi[k] = Math.max(hi[k], joints[k]);
+      if (!prevGood) continue;
+      const delta = Math.abs(joints[k] - prevGood[k]);
+      if (delta > worstJump) {
+        worstJump = delta;
+        worstJumpJoint = k + 1;
+        worstJumpIndex = i;
+      }
+    }
+
+    samples.push({
+      joints: joints.slice(),
+      tip: [origin[0] / 1000 + rot[2] * kScanToolLength,
+            origin[1] / 1000 + rot[5] * kScanToolLength,
+            origin[2] / 1000 + rot[8] * kScanToolLength],
+    });
+    prevGood = joints;
+  }
+
+  const validCount = steps - failCount;
+  const stepSec = closed ? periodSec / steps : periodSec / Math.max(1, steps - 1);
+  const peakSpeed = worstJump / stepSec;
+
+  scan.origin = origin.slice();
+  scan.samples = samples;
+  scan.periodMs = periodSec * 1000;
+
+  scanDrawCone(samples, closed);
+  scanDrawReport({ steps, validCount, failCount, worstDrift, worstJump, worstJumpJoint,
+                   worstJumpIndex, peakSpeed, lo, hi, periodSec, thetaX, thetaY, sweepDeg });
+
+  if (!validCount) {
+    scan.playing = false;
+    scan.tree.root.visible = false;
+    scanSyncButtons();
+    toast('一个点都解不出来：锥角缩小、换个圆心，或者先把基准姿态摆到可达位置', 'err');
+    return;
+  }
+
+  scan.tree.root.visible = true;
+  const first = samples.find(Boolean);
+  applyUrdfJoints(first.joints.map((deg, k) => deg - kKinJointOffset[k]), scan.tree);
+  scan.playing = true;
+  scan.startedAt = performance.now();
+  scanSyncButtons();
+}
+
+function scanClearGeometry() {
+  for (const key of ['cone', 'rim', 'apex', 'leader']) {
+    const item = scan[key];
+    if (!item) continue;
+    mirror.scene.remove(item);
+    item.geometry.dispose();
+    item.material.dispose();
+    scan[key] = null;
+  }
+}
+
+function updateScanLeader() {
+  if (!scan.leader || !scan.tree || !scan.tree.root.visible) return;
+  const joint = scan.tree.joints[kUrdfJointNames[5]];
+  if (!joint) return;
+  const point = new THREE.Vector3();
+  joint.node.getWorldPosition(point);
+  const attr = scan.leader.geometry.attributes.position;
+  attr.setXYZ(0, scan.origin[0] / 1000, scan.origin[1] / 1000, scan.origin[2] / 1000);
+  attr.setXYZ(1, point.x, point.y, point.z);
+  attr.needsUpdate = true;
+  scan.leader.geometry.computeBoundingSphere();
+}
+
+function scanDrawCone(samples, closed) {
+  scanClearGeometry();
+  const origin = scan.origin;
+  const conePositions = [];
+  const rimPositions = [];
+  for (const sample of samples) {
+    if (!sample) continue;
+    conePositions.push(origin[0] / 1000, origin[1] / 1000, origin[2] / 1000,
+                       sample.tip[0], sample.tip[1], sample.tip[2]);
+    rimPositions.push(sample.tip[0], sample.tip[1], sample.tip[2]);
+  }
+  if (!rimPositions.length) return;
+
+  const coneGeo = new THREE.BufferGeometry();
+  coneGeo.setAttribute('position', new THREE.Float32BufferAttribute(conePositions, 3));
+  scan.cone = new THREE.LineSegments(coneGeo, new THREE.LineBasicMaterial({
+    color: kScanColor, transparent: true, opacity: 0.22, depthTest: false,
+  }));
+  scan.cone.renderOrder = 950;
+  scan.cone.frustumCulled = false;
+  mirror.scene.add(scan.cone);
+
+  if (closed && rimPositions.length > 3) rimPositions.push(...rimPositions.slice(0, 3));
+  const rimGeo = new THREE.BufferGeometry();
+  rimGeo.setAttribute('position', new THREE.Float32BufferAttribute(rimPositions, 3));
+  scan.rim = new THREE.Line(rimGeo, new THREE.LineBasicMaterial({
+    color: kScanColor, transparent: true, opacity: 0.95, depthTest: false,
+  }));
+  scan.rim.renderOrder = 951;
+  scan.rim.frustumCulled = false;
+  mirror.scene.add(scan.rim);
+
+  scan.apex = new THREE.Mesh(
+    new THREE.SphereGeometry(0.0062, 18, 12),
+    new THREE.MeshBasicMaterial({ color: 0xef4444, depthTest: false })
+  );
+  scan.apex.renderOrder = 952;
+  scan.apex.frustumCulled = false;
+  scan.apex.position.set(origin[0] / 1000, origin[1] / 1000, origin[2] / 1000);
+  mirror.scene.add(scan.apex);
+
+  const leaderGeo = new THREE.BufferGeometry();
+  leaderGeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
+  scan.leader = new THREE.Line(leaderGeo, new THREE.LineBasicMaterial({
+    color: kScanColor, transparent: true, opacity: 0.5, depthTest: false,
+  }));
+  scan.leader.renderOrder = 953;
+  scan.leader.frustumCulled = false;
+  mirror.scene.add(scan.leader);
+}
+
+function scanDrawReport(info) {
+  const el = document.getElementById('scanReport');
+  if (!el) return;
+  const failRate = info.failCount / info.steps;
+  const level = info.failCount === 0 && info.worstJump <= 15 && info.worstDrift <= 1 ? 'ok'
+              : failRate <= 0.08 && info.worstJump <= 35 ? 'warn' : 'bad';
+  const badge = { ok: '可以跑', warn: '勉强能跑', bad: '别跑' }[level];
+  const summary = info.failCount === 0
+    ? `${info.steps} 点全部可解`
+    : `${info.steps} 点里 ${info.failCount} 点无解（${(failRate * 100).toFixed(1)}%）`;
+  const jumpBad = info.worstJump > 15 ? ' bad' : '';
+  const driftBad = info.worstDrift > 1 ? ' bad' : '';
+  const speedBad = info.peakSpeed > 120 ? ' bad' : '';
+  const axes = info.lo.map((v, k) =>
+    `J${k + 1} ${v.toFixed(1)}~${info.hi[k].toFixed(1)}`).join(' · ');
+
+  el.className = 'scan-report on';
+  el.innerHTML =
+    `<div class="scan-head"><span class="scan-badge ${level}">${badge}</span><span>${summary}</span></div>` +
+    `<div class="scan-line">` +
+    `<span><i>尖端漂移</i><b class="mono${driftBad}">${info.worstDrift.toFixed(3)}</b> mm</span>` +
+    `<span><i>最大跳变</i><b class="mono${jumpBad}">${info.worstJump.toFixed(1)}</b>° J${info.worstJumpJoint} @${Math.round(info.worstJumpIndex / info.steps * 100)}%</span>` +
+    `<span><i>峰值角速度</i><b class="mono${speedBad}">${info.peakSpeed.toFixed(0)}</b> deg/s</span>` +
+    `<span><i>周期</i><b class="mono">${info.periodSec}</b> s</span>` +
+    `</div>` +
+    `<div class="scan-axes">锥角 θx ${info.thetaX}° / θy ${info.thetaY}° · 扫掠 ${info.sweepDeg}° · 关节范围 ${axes}</div>`;
+}
+
+function tickScan(now) {
+  updateScanLeader();
+  if (!scan.playing || !scan.tree || !scan.tree.root.visible) return;
+  const total = scan.samples.length;
+  if (!total) return;
+  const position = ((now - scan.startedAt) / scan.periodMs % 1 + 1) % 1;
+  const cursor = position * total;
+  const i0 = Math.floor(cursor) % total;
+  const i1 = (i0 + 1) % total;
+  const frac = cursor - Math.floor(cursor);
+  const a = scan.samples[i0];
+  const b = scan.samples[i1];
+  if (!a) return;
+  const blend = a.joints.map((v, k) => (b ? v + (b.joints[k] - v) * frac : v));
+  applyUrdfJoints(blend.map((deg, k) => deg - kKinJointOffset[k]), scan.tree);
+}
+
+function toggleScanPlay() {
+  if (!scan.tree || !scan.tree.root.visible) return;
+  scan.playing = !scan.playing;
+  if (scan.playing) scan.startedAt = performance.now();
+  scanSyncButtons();
+}
+
+function clearScan() {
+  scan.playing = false;
+  scan.samples = [];
+  if (scan.tree) scan.tree.root.visible = false;
+  scanClearGeometry();
+  const el = document.getElementById('scanReport');
+  if (el) { el.className = 'scan-report'; el.innerHTML = ''; }
+  scanSyncButtons();
+}
+
+function scanSyncButtons() {
+  const play = document.getElementById('btnScanPlay');
+  const clear = document.getElementById('btnScanClear');
+  const usable = Boolean(scan.tree && scan.tree.root.visible);
+  if (play) {
+    play.disabled = !usable;
+    play.textContent = scan.playing ? '暂停' : '预览';
+  }
+  if (clear) clear.disabled = !usable;
 }
 
 function ghostPoseFromInputs() {
@@ -2893,6 +3286,7 @@ function tickMirror() {
     }
   }
   if (ghost.tree) tickGhost();
+  if (scan.tree) tickScan(performance.now());
   if (!mirror.dragging) {
     if (Math.abs(mirror.spinAzimuth) > 0.03 || Math.abs(mirror.spinElevation) > 0.03) {
       mirror.azimuth += mirror.spinAzimuth;
