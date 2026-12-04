@@ -46,9 +46,7 @@ kCommandModeTargetPoint = 2
 kCommandModeHold = 4
 kRgbModeMin = 0
 kRgbModeMax = 5
-kScanHzMin = 30
-kScanHzMax = 60
-kScanHzDefault = 40
+kScanHzDefault = 80
 kScanMaxPoints = 1500
 kScanMaxStepDeg = 8.0
 kScanStartGapDeg = 25.0
@@ -57,8 +55,9 @@ kScanSpeedMinDeg = 1.0
 kScanSpeedMaxDeg = 45.0
 kScanMaxLaps = 50
 kScanMotorSpeedMax = 7.0
+kScanMotorSpeedMin = 0.005
 kScanTailSettleSec = 0.6
-kScanDeadbandDeg = 0.004
+kScanDeadbandDeg = 0.002
 kParamsFile = os.path.join(kHomeDir, 'panel_params.json')
 kJointsFile = os.path.join(kHomeDir, 'panel_joints.json')
 
@@ -530,6 +529,10 @@ class RobotSession:
         startedAt = time.time()
         sent = 0
         tickIndex = 0
+        sendCostTotal = 0.0
+        sendCostWorst = 0.0
+        sendTicks = 0
+        sendOverRuns = 0
         error = ''
         lagWorst = 0.0
         lagJoint = 0
@@ -538,7 +541,7 @@ class RobotSession:
         def commandJoint(n, value, seconds):
             deltaDeg = value - command[n - 1]
             revPerSec = abs(deltaDeg) / max(seconds, 1e-4) / 360.0 * kJointStatic[n]['reduction']
-            motorSpeed = max(kMinMotorSpeed, min(kScanMotorSpeedMax, revPerSec))
+            motorSpeed = max(kScanMotorSpeedMin, min(kScanMotorSpeedMax, revPerSec))
             getattr(self.device.robot, 'joint_%d' % n).set_position_with_time(
                 self.revolutionsOf(n, value), motorSpeed)
             command[n - 1] = value
@@ -562,11 +565,19 @@ class RobotSession:
                 if self.device is None:
                     error = '设备掉线，扫描中断'
                     break
+                sendStarted = time.time()
                 for k in range(6):
                     value = head[k] + (tail[k] - head[k]) * frac
                     if abs(value - command[k]) < kScanDeadbandDeg:
                         continue
                     commandJoint(k + 1, value, tickSec)
+                sendCost = time.time() - sendStarted
+                sendCostTotal += sendCost
+                sendTicks += 1
+                if sendCost > sendCostWorst:
+                    sendCostWorst = sendCost
+                if sendCost > tickSec:
+                    sendOverRuns += 1
                 sent = base + 1
                 with self.lock:
                     self.scanState['index'] = sent
@@ -610,6 +621,11 @@ class RobotSession:
             else:
                 self.log('扫描跑完：%d 点 × %d 圈 / %.1f s / 最大跟随误差 %.2f° (J%d)'
                          % (total, laps, periodSec * laps, lagWorst, lagJoint))
+            if sendTicks:
+                sendAvgMs = sendCostTotal / sendTicks * 1000.0
+                self.log('USB 每帧 %.2f ms（最差 %.2f ms，超时 %d/%d 帧）：耗时算上限约 %.0f Hz'
+                         % (sendAvgMs, sendCostWorst * 1000.0, sendOverRuns, sendTicks,
+                            1000.0 / max(sendAvgMs, 0.1)))
 
     def holdScanPose(self, speedDeg):
         device = self.device
