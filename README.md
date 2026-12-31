@@ -12,6 +12,10 @@ Ubuntu 上跑一个 Python 进程，把 fibre 的 USB 接口包成 REST；浏览
 
 ---
 
+> **本分支 `legacy/web-panel` 仅保留纯 Web 版（Python 服务 + 浏览器），不再继续开发。**
+> 开箱即用的桌面软件（Windows / Linux，双击运行）已迁到 `main` 分支的 `desktop/` 目录，
+> 当前 Web 模式仍可在该分支的 `main` 里作为开发调试入口使用。
+
 ## 截图
 
 <img src="docs/panel-overview.png" width="100%" />
