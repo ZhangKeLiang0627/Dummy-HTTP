@@ -10,6 +10,9 @@ Ubuntu 上跑一个 Python 进程，把 fibre 的 USB 接口包成 REST；浏览
 3D 姿态镜像和灯环控制。
 </p>
 
+> **桌面版（推荐）**：`desktop/` 提供免安装单文件桌面应用，双击即用，不需要浏览器与 Python 环境。
+> 纯 Web 部署形态冻结在 `legacy/web-panel` 分支。
+
 ---
 
 ## 截图
@@ -318,7 +321,8 @@ Dummy-HTTP/
 ├── docs/               README 截图
 ├── deploy.py           推送到目标机并重启
 ├── restart_remote.py   只重启，不传文件
-└── start.sh            本地后台启动脚本，Ubuntu / macOS 通用
+├── start.sh            本地后台启动脚本，Ubuntu / macOS 通用
+└── desktop/            桌面版：Tauri 壳 + 内嵌 Python 后端，见 desktop/README.md
 ```
 
 ## 第三方代码

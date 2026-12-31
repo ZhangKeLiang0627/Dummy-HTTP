@@ -6,3 +6,9 @@ panel.log
 panel_joints.json
 panel_params.json
 *.bak
+
+desktop/shell/binaries/*
+!desktop/shell/binaries/.gitkeep
+desktop/shell/target/
+desktop/build-work/
+desktop/dist/

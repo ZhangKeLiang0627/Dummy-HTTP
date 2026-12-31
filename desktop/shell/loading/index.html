@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Dummy Robot 上位机</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    background: #0b1017; color: #d7e1ee;
+    font: 15px/1.7 -apple-system, "Segoe UI", "Noto Sans CJK SC", sans-serif;
+  }
+  main { max-width: 640px; padding: 32px; }
+  h1 { margin: 0 0 12px; font-size: 20px; font-weight: 600; color: #eef4fc; }
+  #status { margin: 0; white-space: pre-wrap; color: #9fb0c4; }
+  #status.error { color: #ff8a8a; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Dummy Robot 上位机</h1>
+  <p id="status">正在启动本地服务…</p>
+</main>
+<script>
+  window.showFailure = function (message) {
+    const status = document.getElementById('status');
+    status.className = 'error';
+    status.textContent = message;
+  };
+</script>
+</body>
+</html>

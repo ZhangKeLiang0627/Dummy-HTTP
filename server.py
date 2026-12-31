@@ -8,7 +8,30 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-kHomeDir = os.path.dirname(os.path.abspath(__file__))
+kFrozen = bool(getattr(sys, 'frozen', False))
+
+
+def userDataDir():
+    if sys.platform.startswith('win'):
+        base = os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')
+        return os.path.join(base, 'dummy-panel')
+    if sys.platform == 'darwin':
+        return os.path.join(os.path.expanduser('~'), 'Library', 'Application Support', 'DummyPanel')
+    base = os.environ.get('XDG_DATA_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'share')
+    return os.path.join(base, 'dummy-panel')
+
+
+def envInt(name, fallback):
+    try:
+        return int(os.environ.get(name, ''))
+    except ValueError:
+        return fallback
+
+
+kHomeDir = getattr(sys, '_MEIPASS', None) or os.path.dirname(os.path.abspath(__file__))
+kDataDir = userDataDir() if kFrozen else kHomeDir
+if kDataDir != kHomeDir:
+    os.makedirs(kDataDir, exist_ok=True)
 # fibre 不在 PyPI 上，仓库把它整个放在 3rdParty/ 里（MIT，见 3rdParty/fibre/LICENSE），
 # 拉下来就能跑。想用自己那份完整固件仓库的话，把 DUMMY_CLI_PATH 指过去即可覆盖。
 kDefaultCliPath = os.path.join(kHomeDir, '3rdParty')
@@ -23,8 +46,8 @@ except ImportError as exc:
              '仓库内自带的就是这个 3rdParty/）\n依赖只差 pyusb 和 pyserial：'
              'pip install -r requirements.txt' % (exc, kCliPath))
 
-kPort = 8770
-kBindHost = '0.0.0.0'
+kPort = envInt('DUMMY_PANEL_PORT', 8770)
+kBindHost = os.environ.get('DUMMY_PANEL_HOST') or '0.0.0.0'
 kPollSeconds = 0.05
 kAngleSettleSeconds = 0.02
 kConnectTimeoutSeconds = 18.0
@@ -65,8 +88,8 @@ kFirmwareJointHome = [0.0, -73.0, 180.0, 0.0, 0.0, 0.0]
 kFirmwareJointSpeedDefault = 30.0
 kFirmwareJointSpeedPerDeg = 100.0 / 72.0
 kFirmwareMinSpanDeg = 0.05
-kParamsFile = os.path.join(kHomeDir, 'panel_params.json')
-kJointsFile = os.path.join(kHomeDir, 'panel_joints.json')
+kParamsFile = os.path.join(kDataDir, 'panel_params.json')
+kJointsFile = os.path.join(kDataDir, 'panel_joints.json')
 
 kForbiddenMethods = {
     'do_calibration': '编码器校准，会重写编码器线性化表，标定失败电机直接失控',
